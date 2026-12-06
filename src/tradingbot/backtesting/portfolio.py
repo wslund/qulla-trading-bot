@@ -74,7 +74,13 @@ from tradingbot.backtesting.trades import (
     summarize,
 )
 from tradingbot.backtesting.trades import apply_split as split_position
-from tradingbot.backtesting.universe import PilotUniverse, Universe, UniverseError
+from tradingbot.backtesting.universe import (
+    SPARSE_COVERAGE,
+    PilotUniverse,
+    Universe,
+    UniverseError,
+    refuse_evaluation_if_reconstructed,
+)
 from tradingbot.data.intraday import session_bars, session_bounds
 from tradingbot.risk.costs import CostParams
 from tradingbot.risk.limits import LimitParams, LossState
@@ -98,6 +104,7 @@ NOT_IN_UNIVERSE = "not_in_universe"
 UNRESOLVED_DELISTING = "unresolved_delisting"
 DELISTING_NOT_EXECUTED = "delisting_not_executed"
 QUALITY_FAIL = "universe_quality_fail"
+SPARSE_COVERAGE_REASON = "universe_sparse_coverage"
 DAILY = "daily"
 ORB = "orb"
 MinuteBarsLoader = Callable[[str, date], "pd.DataFrame | None"]
@@ -243,10 +250,15 @@ def run_portfolio(
     tickers = sorted(series)
     data = {t: _TickerData(series[t], cands.get(t)) for t in tickers}
     uni: Universe = universe if universe is not None else PilotUniverse(tickers)
+    desc = uni.describe()
+    # 3B-2 guard at the engine door too: any Universe implementation, not only ours
+    refuse_evaluation_if_reconstructed(
+        desc, str(desc.get("mode")), str(desc.get("universe_version"))
+    )
     iid_of, identities = _resolve_instruments(uni, data, instrument_ids)
     quality = uni.quality({iid_of[t]: data[t].dates for t in tickers})
     audit_u: dict[str, Any] = {
-        **uni.describe(),
+        **desc,
         "instrument_map": dict(sorted(iid_of.items())),
         "identity": dict(sorted(identities.items())),  # D-025: how each series got its id
         "membership": {
@@ -272,6 +284,11 @@ def run_portfolio(
     if audit_u["quality"]["status"] == "FAIL":
         audit_u["valid_for_evaluation"] = False
         audit_u["invalid_reasons"].append(QUALITY_FAIL)
+    if desc.get("coverage") in SPARSE_COVERAGE:
+        # a research run can complete technically, but a universe with observation gaps wider
+        # than the policy threshold is never a valid historical evaluation (3B-2)
+        audit_u["valid_for_evaluation"] = False
+        audit_u["invalid_reasons"].append(SPARSE_COVERAGE_REASON)
     start = min(d.dates[0] for d in data.values())
     end = max(d.dates[-1] for d in data.values())
     clock = SessionClock(start, end)

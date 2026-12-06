@@ -91,7 +91,12 @@ def main(argv: list[str] | None = None) -> Path:
     )
     ap.add_argument("--orb-minutes", type=int, default=5)
     ap.add_argument("--universe", default="pilot", help="pilot | <version under data/universe>")
-    ap.add_argument("--universe-mode", choices=["evaluation", "research"], default="evaluation")
+    ap.add_argument(
+        "--universe-mode",
+        choices=["evaluation", "research"],
+        default="evaluation",
+        help="reconstructed models (massive-recon-*) are refused in evaluation; use research",
+    )
     ap.add_argument("--run-id", default=None, help="default: UTC timestamp + config hash")
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
     args = ap.parse_args(argv)
