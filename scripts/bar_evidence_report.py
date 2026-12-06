@@ -4,12 +4,15 @@ Read-only: no network, no keys, no model change. Aggregated counts only.
 uv run python scripts/bar_evidence_report.py --universe massive-recon-<...> \\
     --inventory massive-<...> --inventory massive-<...>
 uv run python scripts/bar_evidence_report.py --source alpaca --tolerance 5
+uv run python scripts/bar_evidence_report.py --classify --universe ... --inventory ... (3C-2b)
 
 Writes data/research/bar_evidence_<source>_<stamp>.json (git-ignored) and prints it. The
 report never contains a symbol, instrument id, FIGI, CIK or price row; the write is refused
 if it would. Without --universe every series is graded ``unusable`` (identity unverified),
 which still inventories coverage and quality. The provider history floor is an unverified
-assumption and only ever downgrades a grade. The right edge (delisting support) is 3C-2b.
+assumption and only ever downgrades a grade. ``--classify`` (3C-2b) adds a ``classification``
+section: how the bars nobody owns distribute over documented classes, identity-window
+coverage and activity on owned dates – still read-only, no owner is ever assigned.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from pathlib import Path
 from tradingbot.data.bar_evidence import (
     BarEvidenceError,
     EvidencePolicy,
+    run_classification,
     run_inventory,
     write_report,
 )
@@ -49,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--calendar", default="XNYS")
     ap.add_argument("--history-floor", type=date.fromisoformat, default=None)
     ap.add_argument("--provider-version", default=None, help="require this provider_version")
+    ap.add_argument("--classify", action="store_true", help="add the 3C-2b classification")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv)
 
@@ -62,7 +67,14 @@ def main(argv: list[str] | None = None) -> int:
         calendar=args.calendar,
         history_floor=args.history_floor,
     )
-    evs, rep = run_inventory(store, args.source, model=model, inventories=invs, policy=policy)
+    extra: dict | None = None
+    if args.classify:
+        evs, rep, _cls, crep = run_classification(
+            store, args.source, model=model, inventories=invs, policy=policy
+        )
+        extra = {"classification": crep.to_dict()}
+    else:
+        evs, rep = run_inventory(store, args.source, model=model, inventories=invs, policy=policy)
     forbidden: set[str] = {e.symbol for e in evs} | {e.instrument_id or "" for e in evs}
     if model is not None:
         forbidden |= {i.instrument_id for i in model.instruments}
@@ -77,11 +89,11 @@ def main(argv: list[str] | None = None) -> int:
         / f"bar_evidence_{args.source}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
     )
     try:
-        write_report(rep, out, forbidden)
+        write_report(rep, out, forbidden, extra)
     except BarEvidenceError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
-    print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+    print(json.dumps({**rep.to_dict(), **(extra or {})}, indent=2, ensure_ascii=False))
     print(f"[written to {out}]")
     return 0
 
