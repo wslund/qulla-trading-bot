@@ -203,6 +203,14 @@ Verklig data (U2B-FREE-2A, 2026-11-20): 36 938 poster, 11 995 sannolika vanliga 
 - **Metadata:** `describe()` och rapportens `universe`-sektion bär `universe_grade`, `grade_basis`, `pit_verified`, `coverage`, `label`; `config.json` bär `universe_grade` och `coverage` (ingår i `config_hash`); textraden "Universum:" skriver grade och coverage. `valid_for_evaluation`-arkitekturen är oförändrad – bara en ny orsak tillkom.
 - Begränsning: `pit` säger inget om verklig point-in-time-täckning; den enda källan med sann `observed_at` är U0 framåt. `pit_verified` förblir `False` tills en kontroll mot U0-arkivet finns (3C).
 
+### 9.8 Lokal jämförelse U0 ↔ Massive (U2B-FREE-3C-1, 2026-12-06)
+`data/universe_compare.py` + `scripts/compare_universe_sources.py`: läser redan sparade snapshots, verifierar dem (status `complete`, sha256 per fil, U0:s och U2B:s egna parsrar/`load_snapshot`) och skriver **enbart aggregerade antal** till `data/research/universe_compare_<stamp>.json`.
+- **Tre slags tid, aldrig hopblandade.** Nasdaq Trader: `fetched_at` (vår observation) + `provider_time` = filens "File Creation Time" **utan tidszon** (bärs som text, tolkas inte). Alpaca: bara `fetched_at` – en hämtningstid, inte verifierad giltighetstid; `provider_time=None`. Massive: `effective_date` (vad listan avser) + `fetched_at` (när den hämtades, efteråt). Varje par i rapporten skriver `observation_dates_differ` och `days_between`.
+- **Observation ≠ rekonstruktion ≠ osäker jämförelse.** U0-källorna är observationer (`kind=observation`); Massive är `reconstruction`; varje par är en *symbolöverlappning på olika datum* (`basis = symbol_overlap_unverified`). Symboler som bara finns i en källa rapporteras som "bara i A/B" – aldrig som IPO, avnotering eller leverantörsfel; `convention_suspects` räknar symboler med `.`, `-`, `/`, `=`, blanksteg (Nasdaqs `NASDAQ Symbol`-kolumn skriver t.ex. `BRK=B` där ACT-/Massive-/Alpaca-konventionen är `BRK.B`; jämförelsen använder `Symbol`/`ACT Symbol`, normaliserar inte).
+- **Jämförbara mängder.** Nasdaq: ej testemission, ej ETF (båda filerna; börsbokstav → MIC). Alpaca: `class=us_equity`, `status=active`, `tradable` (ETF:er ingår – Alpaca säger inte vad instrumentet är). Massive: alla aktiva rader (`massive_active_all`) och det strikta urvalet (`massive_active_cs`, 2B:s filter). Uteslutningar räknas per orsak.
+- **Identitet kan inte verifieras mellan källorna.** U0 har varken FIGI eller CIK (Alpacas `id` är internt). `identity_verified_cross_source` är alltid 0, `pit_verified` alltid `False`; Massives egen identitetstäckning redovisas (`with_share_class_figi`, `without_any_figi`, `without_cik`) och hur många "bara i U0"-symboler som förekommer i Massives inaktiva lista (en räkning, ingen slutsats). Heuristisk matchning (namn, börs) införs inte.
+- Vad vi **kan** dra slutsatser om: storleken på symbolöverlappning och ensidig täckning mellan källorna på de datum de avser, hur stor andel av Massives strikta urval som saknar id, hur många U0-symboler Massive betraktar som inaktiva 19 dagar senare. Vad vi **inte** kan: om en skillnad beror på tidsavstånd, konvention, klassificering eller fel; om någon lista var korrekt på sin dag; om `listed_from` kan sättas från staplar (kräver verklig bar-evidens, 3C-2).
+
 ## 10. Stegvis plan
 
 | Steg | Innehåll | Kostnad | Resultat |
@@ -255,11 +263,15 @@ Implementerat enligt §9.6; 10 offlinetester i `tests/test_universe_build.py` (4
 ### 11.9 U2B-FREE-3B-2 (2026-12-06) – spärrar
 Implementerat enligt §9.7; 7 offlinetester i `tests/test_universe_guards.py` (414 totalt): rekonstruerad + evaluation vägras (även default-läge), research fungerar; spärren håller på etikett eller versionsprefix var för sig och nås inte via `knowledge_at`; motorns dörr stoppar en egen `Universe` som påstår reconstructed+evaluation; pilot och omärkta modeller graderas utan PIT-bevis och legacy-flöden är bitidentiska; gles rekonstruerad forskningskörning fullföljs men är ogiltig (`universe_sparse_coverage`) i audit, summary, equity_curve, textrapport och config; dense rekonstruerad får ingen ogiltighetsorsak; sparse-metadata överlever Parquet/manifest-rundtur. Verklig data (3B-1): 3 853 inkluderade, 10 367 karantänsatta, gap 365 dagar ⇒ `-sparse`.
 
-### 11.10 Läge efter U0
+### 11.10 U2B-FREE-3C-1 (2026-12-06) – lokal täckningsjämförelse
+Implementerat enligt §9.8; 5 offlinetester i `tests/test_universe_compare.py` (419 totalt): källor reduceras till antal och tider (Nasdaq `provider_time` utan tidszon, Alpaca utan provider_time, Massive `effective_date` ≠ `fetched_at`), par rapporterar överlappning/ensidighet på olika datum utan identitets- eller PIT-anspråk och utan en enda symbol i utdata, konventionsmisstänkta räknas men normaliseras inte, manipulerade/ofullständiga/fel-källa-snapshots vägras, CLI (även utan Massive-snapshot). Kvar: 3C-2 `listed_from = first_bar` **endast** mot verklig Alpaca-barevidens; `pit_verified` förblir `False`.
+
+### 11.11 Läge efter U0
 
 U0 implementerat: `data/snapshots.py` + `scripts/snapshot_listings.py` (D-019). Öppna beslut inför U1, formulerade som förslag i `DECISIONS.md`: **D-020** avnoteringsvärdering i fem kategorier där okänt utfall aldrig tyst påverkar huvudresultatet (`unresolved_delisting`), **D-021** T−1-medlemskap för nya köp skilt från corporate actions i befintliga positioner, **D-022** `instrument_id`/tickerintervall/`match_confidence`, **D-023** effektiv tid kontra kunskapstid (`observed_at`). §3:s tabell ska läsas med D-020: "värde 0" gäller bara kategori 4 (verifierat värdelös); allt osäkert går till den olösta gruppen. Kvarstående val före U1-kod: L2-definition (stapel + volym > 0; minsta antal staplar?), om L3 stannar i scannern, spin-off-hantering i `adj_factor`.
 
 ## Versionshistorik
+- 0.10 (2026-12-06): U2B-FREE-3C-1 – §9.8 lokal jämförelse U0 ↔ Massive, §11.10.
 - 0.9 (2026-12-06): U2B-FREE-3B-2 – §9.7 universe_grade, evaluation-spärr, universe_sparse_coverage, §11.9.
 - 0.8 (2026-11-22): U2B-FREE-3B-1 – §9.6 modell ur tidslinjer under explicit policy, §11.8; `listed_from_source = observed`.
 - 0.7 (2026-11-22): U2B-FREE-3A – §9.5 tidslinjer ur flera snapshots, §11.6.
