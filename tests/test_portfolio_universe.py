@@ -441,6 +441,8 @@ def test_run_files_carry_universe_identity(tmp_path) -> None:
         "mode": RESEARCH,
         "checksum": m.checksum(),
         "point_in_time": True,
+        "universe_grade": "pit",  # 3B-2: a claim by the model's source, not evidence
+        "coverage": None,
         "instrument_map": {"AAA": "I-AAA"},
     }
     assert (

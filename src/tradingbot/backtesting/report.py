@@ -306,6 +306,11 @@ def _universe_section(ua: dict) -> dict[str, Any]:
         "mode": ua.get("mode"),
         "checksum": ua.get("checksum"),
         "point_in_time": ua.get("point_in_time"),
+        "universe_grade": ua.get("universe_grade"),
+        "grade_basis": ua.get("grade_basis"),
+        "pit_verified": ua.get("pit_verified", False),
+        "coverage": ua.get("coverage"),
+        "label": ua.get("label"),
         "n_instruments": ua.get("n_instruments"),
         "membership_asof": "T−1 (senast markerade session); L2 via staplar ≤ T−1",
         "sessions_checked": m.get("sessions_checked"),
@@ -324,7 +329,9 @@ def _universe_section(ua: dict) -> dict[str, Any]:
         "invalid_reasons": list(ua.get("invalid_reasons", [])),
         "note": "U1B: medlemskap styr bara nya order; händelser i öppna positioner observeras "
         "men exekveras inte (D-021, U3). Olöst avnotering i öppen position gör körningen "
-        "ogiltig för prestandautvärdering (D-024 p. 1).",
+        "ogiltig för prestandautvärdering (D-024 p. 1). 3B-2: universe_grade=pit är ett "
+        "anspråk från modellens källa, inte bevis (pit_verified); reconstructed + sparse "
+        "coverage ger universe_sparse_coverage.",
     }
 
 
@@ -394,6 +401,8 @@ def write_run(
                 "mode",
                 "checksum",
                 "point_in_time",
+                "universe_grade",
+                "coverage",
                 "instrument_map",
             )
         },
@@ -449,6 +458,13 @@ def render_text(summary: dict) -> str:
     f = _fmt
     valid = perf.get("valid_for_evaluation", True)
     lines = [f"== {summary['note']} =="]
+    if uni.get("universe_grade") == "reconstructed":
+        lines += [
+            "#" * 78,
+            f"# REKONSTRUERAT UNIVERSUM ({uni.get('label')}, täckning {uni.get('coverage')}): "
+            "effective-dated, ej point-in-time (D-026). Funktionstest, aldrig utvärdering.",
+            "#" * 78,
+        ]
     if not valid:
         lines += [
             "#" * 78,
@@ -459,7 +475,8 @@ def render_text(summary: dict) -> str:
         ]
     lines += [
         f"Universum: {uni.get('universe_version')} ({uni.get('source')}, läge {uni.get('mode')}, "
-        f"point_in_time={uni.get('point_in_time')}, checksum "
+        f"grade={uni.get('universe_grade')}, point_in_time={uni.get('point_in_time')}, "
+        f"coverage={uni.get('coverage')}, checksum "
         f"{str(uni.get('checksum'))[:12]}); kunskapsgap "
         f"{f(uni.get('knowledge_gap_share'), '.0%')} (max "
         f"{f(uni.get('max_knowledge_gap_share'), '.0%')}), not_in_universe="

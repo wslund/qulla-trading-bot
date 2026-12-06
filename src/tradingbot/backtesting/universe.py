@@ -132,6 +132,11 @@ class PilotUniverse:
             "checksum": h,
             "n_instruments": len(self.tickers),
             "point_in_time": False,
+            "label": None,
+            "universe_grade": GRADE_PILOT,
+            "grade_basis": "pilot_list",
+            "pit_verified": False,
+            "coverage": None,
         }
 
     def quality(self, bar_dates: dict[str, Iterable[date]]) -> list[Issue]:
@@ -147,15 +152,71 @@ class PilotUniverse:
 HasBar = Callable[[str, date], bool | None]  # (instrument_id, day) -> bar with volume? None=unknown
 
 
-def reconstructed_label(model: UniverseModel) -> str | None:
-    """The reconstruction label a model build wrote into ``notes`` (JSON), or None."""
+GRADE_PIT, GRADE_RECONSTRUCTED, GRADE_PILOT = "pit", "reconstructed", "pilot"
+RECON_VERSION_PREFIX = "massive-recon-"
+SPARSE_COVERAGE = ("sparse", "single")
+
+
+def _notes(model: UniverseModel) -> dict:
     try:
         obj = json.loads(model.notes or "")
     except (TypeError, ValueError):
-        return None
-    if isinstance(obj, dict) and obj.get("point_in_time") is False and obj.get("label"):
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def reconstructed_label(model: UniverseModel) -> str | None:
+    """The reconstruction label a model build wrote into ``notes`` (JSON), or None."""
+    obj = _notes(model)
+    if obj.get("point_in_time") is False and obj.get("label"):
         return str(obj["label"])
     return None
+
+
+def classify_model(model: UniverseModel) -> dict:
+    """``universe_grade`` for a model and the evidence it rests on (3B-2).
+
+    ``reconstructed`` when the build label is in ``notes`` **or** the version carries the
+    ``massive-recon-`` prefix (either mark is enough; a model that lost one keeps the other).
+    Otherwise ``pit`` – which only says that nobody marked the model as reconstructed. It is
+    a *claim by the model's source* (a register, a hand-built fixture), never evidence of
+    real point-in-time coverage: ``pit_verified`` is always False here, because no
+    verification mechanism exists yet (UNIVERSE_DESIGN §9.7)."""
+    label = reconstructed_label(model)
+    by_version = str(model.version).startswith(RECON_VERSION_PREFIX)
+    notes = _notes(model)
+    coverage = notes.get("coverage") if (label or by_version) else None
+    if label or by_version:
+        basis = []
+        if label:
+            basis.append("notes.label")
+        if by_version:
+            basis.append("version_prefix")
+        return {
+            "universe_grade": GRADE_RECONSTRUCTED,
+            "grade_basis": "+".join(basis),
+            "label": label or "effective_dated_reconstructed",
+            "coverage": coverage,
+            "point_in_time": False,
+            "pit_verified": False,
+        }
+    return {
+        "universe_grade": GRADE_PIT,
+        "grade_basis": "model_unlabelled",
+        "label": None,
+        "coverage": None,
+        "point_in_time": True,
+        "pit_verified": False,
+    }
+
+
+def refuse_evaluation_if_reconstructed(grade: dict, mode: str, version: str) -> None:
+    """The guard: a reconstructed universe never runs in evaluation mode."""
+    if grade.get("universe_grade") == GRADE_RECONSTRUCTED and mode == EVALUATION:
+        raise UniverseError(
+            f"universe {version} is reconstructed ({grade.get('grade_basis')}); "
+            "mode='evaluation' is refused – use mode='research' (D-026, UNIVERSE_DESIGN §9.7)"
+        )
 
 
 class PointInTimeUniverse:
@@ -174,6 +235,8 @@ class PointInTimeUniverse:
     ) -> None:
         if mode not in (EVALUATION, RESEARCH):
             raise UniverseError(f"unknown mode {mode!r}")
+        self.grade = classify_model(model)
+        refuse_evaluation_if_reconstructed(self.grade, mode, model.version)  # 3B-2 guard
         fails = [i for i in model.validate() if i.level == "FAIL"]
         if fails:
             raise UniverseError(f"model {model.version} has {len(fails)} FAIL issue(s): {fails[0]}")
@@ -268,7 +331,7 @@ class PointInTimeUniverse:
         return spans[0].ticker if spans else None
 
     def describe(self) -> dict:
-        label = reconstructed_label(self.model)
+        g = classify_model(self.model)  # re-read: notes/version are the source of truth
         return {
             "universe_version": self.version,
             "source": f"universe_model:{self.version}",
@@ -276,8 +339,12 @@ class PointInTimeUniverse:
             "checksum": self.model.checksum(),
             "n_instruments": len(self.model.instruments),
             # a model built from reconstructed vendor lists (U2B-FREE-3B) is never point-in-time
-            "point_in_time": label is None,
-            "label": label,
+            "point_in_time": g["point_in_time"],
+            "label": g["label"],
+            "universe_grade": g["universe_grade"],
+            "grade_basis": g["grade_basis"],
+            "pit_verified": g["pit_verified"],
+            "coverage": g["coverage"],
             "model_status": self.model.status(),
         }
 
