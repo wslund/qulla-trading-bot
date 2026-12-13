@@ -8,7 +8,10 @@ uv run python scripts/run_trades.py --source alpaca --splits-from yahoo --ticker
 
 Pilot data has no point-in-time universe: the output is a function test of the pipeline,
 never evidence of edge. Results are written to data/trades/<source>/<run>.{trades,rejections}
-.parquet plus a summary JSON; nothing is committed to git.
+.parquet plus a summary JSON; nothing is committed to git. The summary carries the same
+machine-readable safety fields as the portfolio report (R-001): ``valid_for_evaluation``
+False, ``invalid_reasons`` ``["pilot_universe_not_point_in_time"]``, ``universe_grade``
+"pilot", ``pit_verified`` False, ``point_in_time`` False – next to the free-text note.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from tradingbot.backtesting.trades import (
     summarize,
     trades_frame,
 )
+from tradingbot.backtesting.universe import GRADE_PILOT
 from tradingbot.data.intraday import IntradayStore
 from tradingbot.data.store import ParquetStore
 from tradingbot.risk.costs import IBKR_FIXED, IBKR_TIERED, CostParams
@@ -37,8 +41,23 @@ from tradingbot.signals.daily_trigger import TriggerParams
 from tradingbot.signals.orb import OrbParams
 from tradingbot.signals.state import SetupRegistry
 
+PILOT_NOT_PIT_REASON = "pilot_universe_not_point_in_time"  # R-001
+FUNCTION_TEST_NOTE = "function test on pilot data (D-012); not evidence of edge"
 
-def main() -> None:
+
+def safety_fields() -> dict:
+    """R-001: the pilot simulation has no point-in-time universe, so every summary says so in
+    the same fields the portfolio report uses (D-012, D-027). Status only – no calculation."""
+    return {
+        "valid_for_evaluation": False,
+        "invalid_reasons": [PILOT_NOT_PIT_REASON],
+        "universe_grade": GRADE_PILOT,
+        "pit_verified": False,
+        "point_in_time": False,
+    }
+
+
+def main(argv: list[str] | None = None) -> Path:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", required=True)
     ap.add_argument("--tickers", nargs="+", required=True)
@@ -57,7 +76,7 @@ def main() -> None:
     )
     ap.add_argument("--orb-minutes", type=int, default=5)
     ap.add_argument("--data-dir", type=Path, default=Path("data"))
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     store = ParquetStore(args.data_dir)
     costs = CostParams(
@@ -101,7 +120,8 @@ def main() -> None:
         "trigger": vars(trigger),
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
     }
-    summary["note"] = "function test on pilot data (D-012); not evidence of edge"
+    summary["note"] = FUNCTION_TEST_NOTE
+    summary.update(safety_fields())
     run = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out = args.data_dir / "trades" / args.source
     out.mkdir(parents=True, exist_ok=True)
@@ -109,7 +129,8 @@ def main() -> None:
         trades_frame(trades).to_parquet(out / f"{run}.trades.parquet", index=False)
     if rejections:
         rejections_frame(rejections).to_parquet(out / f"{run}.rejections.parquet", index=False)
-    (out / f"{run}.summary.json").write_text(
+    summary_path = out / f"{run}.summary.json"
+    summary_path.write_text(
         json.dumps(summary, indent=2, default=str, ensure_ascii=False), encoding="utf-8"
     )
     print(
@@ -146,6 +167,8 @@ def main() -> None:
         ]
         with pd.option_context("display.width", 200):
             print(trades_frame(trades)[cols].to_string(index=False))
+    print(f"[{FUNCTION_TEST_NOTE}; valid_for_evaluation=False: {PILOT_NOT_PIT_REASON}]")
+    return summary_path
 
 
 if __name__ == "__main__":
