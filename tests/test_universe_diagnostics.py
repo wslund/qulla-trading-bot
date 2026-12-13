@@ -14,9 +14,15 @@ from tradingbot.data.universe_diagnostics import (
     FIGI_TO_FIGI_DOCUMENTED,
     FIGI_TO_FIGI_UNEXPLAINED,
     FIGI_TO_SURROGATE,
+    PREV_ACTIVE_OTHER_TICKER,
+    PREV_INACTIVE_LATER,
+    PREV_INACTIVE_ON_OR_BEFORE,
+    PREV_NOT_OBSERVED,
     REUSE_KINDS,
+    SAME_DATE,
     SURROGATE_SUCCESSION,
     SURROGATE_TO_FIGI,
+    TRANSITIONS,
     DiagnosticsError,
     forbidden_identifiers,
     link_diagnostics,
@@ -279,4 +285,115 @@ def test_cli_writes_aggregate_and_prints_short_summary(tmp_path, capsys):
     rep = json.loads(out.read_text())
     assert rep["timelines_total"] == 4 and rep["observation_groups"]["groups"] == 1
     assert rep["reuse"]["pairs_by_kind"][SURROGATE_SUCCESSION] == 2
-    assert printed.count("\n") < 70
+    assert printed.count("\n") < 30
+
+
+# --- U2B-FREE-4E: reason sets, FIGI → FIGI transitions, composite conflicts ---------------------
+
+
+def _unexplained(diag):
+    return diag.figi_to_figi_breakdown["figi_to_figi_unexplained"]
+
+
+def test_same_date_figi_conflict_is_a_same_date_transition():
+    invs = [inv(D1, F1, [figi(D1, F1, "TKQ", 1), figi(D1, F1, "TKQ", 2)])]
+    tls, link, diag = diag_for(invs)
+    b = _unexplained(diag)
+    assert b["pairs"] == 1 and b["by_transition"][SAME_DATE] == 1
+    assert b["by_days_between"] == {"0": 1}
+    assert all("ambiguous_ticker" not in t.flags for t in tls)  # the inventory sets that flag
+    assert all("ticker_reused_unverified" in t.flags for t in tls)  # flags untouched
+
+
+def test_previous_owner_active_under_another_ticker_stays_unexplained():
+    invs = [
+        inv(D1, F1, [figi(D1, F1, "TKQ", 1)]),
+        inv(D2, F2, [figi(D2, F2, "NEWQ", 1), figi(D2, F2, "TKQ", 2)]),
+    ]
+    tls, link, diag = diag_for(invs)
+    b = _unexplained(diag)
+    assert b["pairs"] == 1 and b["by_transition"][PREV_ACTIVE_OTHER_TICKER] == 1
+    assert b["previous_owner_has_ticker_change_bound"] == 1
+    assert b["by_days_between"] == {"101-200": 1}
+    a = next(t for t in tls if t.instrument_id == "FIGI-SYN0001")
+    assert "ticker_reused_unverified" in a.flags  # no rule change: still quarantined
+    assert quarantine_reasons(a, ModelPolicy()) != []
+
+
+def test_previous_owner_not_observed_vs_inactive_later_vs_documented():
+    gone = [inv(D1, F1, [figi(D1, F1, "TKQ", 1)]), inv(D2, F2, [figi(D2, F2, "TKQ", 2)])]
+    _, _, d_gone = diag_for(gone)
+    assert _unexplained(d_gone)["by_transition"][PREV_NOT_OBSERVED] == 1
+    later = gone + [inv(D3, F3, [figi(D3, F3, "TKQ", 1, active=False, delisted=D2)])]
+    _, _, d_later = diag_for(later)
+    assert _unexplained(d_later)["by_transition"][PREV_INACTIVE_LATER] == 1
+    assert _unexplained(d_later)["by_transition"][PREV_NOT_OBSERVED] == 0
+    documented = [
+        inv(D1, F1, [figi(D1, F1, "TKQ", 1)]),
+        inv(D2, F2, [figi(D2, F2, "TKQ", 1, active=False, delisted=D2 - timedelta(days=1))]),
+        inv(D3, F3, [figi(D3, F3, "TKQ", 2)]),
+    ]
+    _, _, d_doc = diag_for(documented)
+    doc = d_doc.figi_to_figi_breakdown["figi_to_figi_documented_inactive"]
+    assert doc["pairs"] == 1 and doc["by_transition"][PREV_INACTIVE_ON_OR_BEFORE] == 1
+    assert _unexplained(d_doc)["pairs"] == 0
+    for b in (doc, _unexplained(d_doc)):
+        assert set(b["by_transition"]) == set(TRANSITIONS)
+        assert sum(b["by_transition"].values()) == b["pairs"]
+
+
+def test_reason_sets_partition_quarantined_timelines_per_confidence():
+    a1, a2 = figi(D1, F1, "AAQ", 1, exch="XNAS"), figi(D2, F2, "AAQ", 1, exch="XNYS")
+    invs = [
+        inv(D1, F1, [a1, figi(D1, F1, "BBQ", 2), sur(D1, F1, "SQ")]),
+        inv(D2, F2, [a2, figi(D2, F2, "CCQ", 2), sur(D2, F2, "SQ")]),
+    ]
+    tls, link, diag = diag_for(invs)
+    ex = diag.reason_set_by_confidence[EXACT]
+    assert (
+        ex == {"attribute_changed": 1, "ticker_reused_unverified": 0} or "attribute_changed" in ex
+    )
+    assert sum(ex.values()) == diag.quarantined_by_source_confidence["share_class_figi"][EXACT]
+    un = diag.reason_set_by_confidence[UNCERTAIN]
+    assert sum(un.values()) == diag.quarantined_by_source_confidence["surrogate"][UNCERTAIN]
+    assert diag.reason_set_sum_check is True
+    # overlapping reasons: counted once as a set, several times in the per-reason counts
+    sets_total = sum(sum(v.values()) for v in diag.reason_set_by_confidence.values())
+    assert sets_total == diag.quarantined_total
+    assert sum(diag.quarantine_reason_counts.values()) >= sets_total
+
+
+def test_composite_figi_conflict_with_and_without_attribute_change():
+    a1, a2 = (
+        figi(D1, F1, "AAQ", 1, cf="C1", exch="XNAS"),
+        figi(D2, F2, "AAQ", 1, cf="C2", exch="XNYS"),
+    )
+    invs = [
+        inv(D1, F1, [a1, figi(D1, F1, "BBQ", 2, cf="C1")]),
+        inv(D2, F2, [a2, figi(D2, F2, "BBQ", 2, cf="C3")]),
+    ]
+    tls, link, diag = diag_for(invs)
+    c = diag.composite_figi_conflict
+    assert c["timelines"] == 2
+    assert c["with_attribute_change"] == 1 and c["without_attribute_change"] == 1
+
+
+def test_4e_measures_are_deterministic_and_identifier_free(tmp_path):
+    c1, c2 = "0001234567", "0007654321"
+    invs = [
+        inv(D1, F1, [figi(D1, F1, "TKQ", 1, cik=c1)]),
+        inv(D2, F2, [figi(D2, F2, "NEWQ", 1, cik=c1), figi(D2, F2, "TKQ", 2, cik=c2)]),
+    ]
+    tls, link = link_inventories(invs)
+    model, _ = timeline_to_model(tls, link, ModelPolicy(allow_sparse=True))
+    before, flags = model.checksum(), [t.flags for t in tls]
+    d1 = run_diagnostics(invs)[2].to_dict()
+    d2 = run_diagnostics(invs)[2].to_dict()
+    assert d1 == d2 and model.checksum() == before and [t.flags for t in tls] == flags
+    text = json.dumps(d1)
+    for secret in forbidden_identifiers(invs):
+        assert secret not in text
+    out = write_diagnostics(
+        run_diagnostics(invs)[2], tmp_path / "d.json", forbidden_identifiers(invs)
+    )
+    assert "figi_to_figi_breakdown" in json.loads(out.read_text())

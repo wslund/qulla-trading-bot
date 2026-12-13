@@ -226,3 +226,65 @@ def test_sparse_metadata_survives_write_and_read(tmp_path):
     assert PointInTimeUniverse(back, mode=RESEARCH).describe()["coverage"] == "sparse"
     man = json.loads((tmp_path / "universe" / m.version / "manifest.json").read_text())
     assert json.loads(man["notes"])["coverage"] == "sparse"
+
+
+# --- U2B-FREE-4E: the dense reconstructed model (no -sparse suffix) ------------------------------
+
+
+def _dense_recon_no_suffix(series) -> UniverseModel:
+    """Like the real massive-recon-…-last_observation: six-dates-dense, no sparse suffix."""
+    m = _recon_for_series(series, sparse=False)
+    assert m.version.startswith("massive-recon-") and not m.version.endswith("-sparse")
+    assert (
+        json.loads(m.notes)["coverage"] == "dense" and json.loads(m.notes)["point_in_time"] is False
+    )
+    return m
+
+
+def test_dense_reconstructed_model_is_refused_for_evaluation_without_sparse_suffix(tmp_path):
+    series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
+    m = _dense_recon_no_suffix(series)
+    with pytest.raises(UniverseError, match="reconstructed .*mode='evaluation' is refused"):
+        PointInTimeUniverse(m, mode=EVALUATION)
+    with pytest.raises(UniverseError):
+        PointInTimeUniverse(m)  # default mode is evaluation
+    u = PointInTimeUniverse(m, mode=RESEARCH)
+    d = u.describe()
+    assert d["universe_grade"] == "reconstructed" and d["coverage"] == "dense"
+    assert d["pit_verified"] is False and d["point_in_time"] is False
+    # the guard rests on the label/prefix, never on the suffix: strip the notes, keep the prefix
+    bare = UniverseModel(m.version, m.instruments, m.listings, m.ticker_spans, m.identifiers,
+                         m.delistings, m.corporate_actions, notes="")  # fmt: skip
+    with pytest.raises(UniverseError):
+        PointInTimeUniverse(bare, mode=EVALUATION)
+    res = run_portfolio(series, cands, params(), universe=u)
+    ua = res.universe_audit
+    assert ua["universe_grade"] == "reconstructed" and ua["coverage"] == "dense"
+    assert ua["pit_verified"] is False if "pit_verified" in ua else True
+    rep = build_report(res)
+    s = rep["summary"]
+    assert s["universe"]["universe_grade"] == "reconstructed"
+    assert s["universe"]["pit_verified"] is False and s["universe"]["point_in_time"] is False
+    text = render_text(s)
+    assert "REKONSTRUERAT UNIVERSUM" in text and "aldrig utvärdering" in text
+    assert "grade=reconstructed" in text and "point_in_time=False" in text
+    out = write_run(res, tmp_path, run_id="dense", args={})
+    cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
+    assert cfg["universe"]["universe_grade"] == "reconstructed"
+    sm = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert sm["universe"]["pit_verified"] is False
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open decision (4E): a dense reconstructed research run is still valid_for_evaluation "
+    "=True in the audit; only sparse coverage and quality FAIL invalidate it. Making "
+    "universe_grade=reconstructed itself an invalid_reason is a portfolio-audit policy change "
+    "that needs the owner's explicit go-ahead (DECISIONS.md).",
+)
+def test_dense_reconstructed_research_run_is_invalid_for_evaluation_by_grade_alone():
+    series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
+    m = _dense_recon_no_suffix(series)
+    res = run_portfolio(series, cands, params(), universe=PointInTimeUniverse(m, mode=RESEARCH))
+    assert res.universe_audit["valid_for_evaluation"] is False
+    assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING" in render_text(build_report(res)["summary"])

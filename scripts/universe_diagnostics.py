@@ -65,11 +65,20 @@ def main(argv: list[str] | None = None) -> int:
         "observation_groups": {k: v for k, v in diag.observation_groups.items() if k != "note"},
         "reuse_pairs_by_kind": diag.reuse.get("pairs_by_kind"),
         "quarantine_reasons_exact": diag.quarantine_reasons_by_confidence.get("exact"),
+        "reason_set_exact": diag.reason_set_by_confidence.get("exact"),
+        "reason_set_sum_check": diag.reason_set_sum_check,
+        "figi_to_figi_unexplained_by_transition": diag.figi_to_figi_breakdown.get(
+            "figi_to_figi_unexplained", {}
+        ).get("by_transition"),
+        "composite_figi_conflict": {
+            k: v for k, v in diag.composite_figi_conflict.items() if k != "note"
+        },
         "not_computable": diag.not_computable,
         "point_in_time": diag.point_in_time,
         "model_changed": diag.model_changed,
     }
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    for key, value in summary.items():  # one line per measure: short by construction
+        print(f"{key}: {json.dumps(value, ensure_ascii=False)}")
     print(f"[full aggregate written to {out}]")
     return 0
 

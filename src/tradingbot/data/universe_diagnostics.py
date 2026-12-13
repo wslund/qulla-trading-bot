@@ -61,6 +61,25 @@ REUSE_KINDS = (
     FIGI_TO_FIGI_DOCUMENTED,
     FIGI_TO_FIGI_UNEXPLAINED,
 )
+# How the previous FIGI owner (t1) stands on the date the next owner (t2) is seen active.
+# Priority: first rule that applies. "unknown" when the observations allow no judgement.
+SAME_DATE = "same_effective_date"
+PREV_ACTIVE_OTHER_TICKER = "previous_owner_active_other_ticker"
+PREV_AMBIGUOUS = "previous_owner_ambiguous_state"
+PREV_INACTIVE_ON_OR_BEFORE = "previous_owner_inactive_on_or_before"
+PREV_INACTIVE_LATER = "previous_owner_inactive_later"
+PREV_NOT_OBSERVED = "previous_owner_not_observed"
+TRANSITION_UNKNOWN = "unknown"
+TRANSITIONS = (
+    SAME_DATE,
+    PREV_ACTIVE_OTHER_TICKER,
+    PREV_AMBIGUOUS,
+    PREV_INACTIVE_ON_OR_BEFORE,
+    PREV_INACTIVE_LATER,
+    PREV_NOT_OBSERVED,
+    TRANSITION_UNKNOWN,
+)
+DAYS_BUCKETS = ((0, 0, "0"), (1, 100, "1-100"), (101, 200, "101-200"), (201, None, ">200"))
 GROUP_NOTE = (
     "an observation group is the same ticker and state seen on several dates; it is not a "
     "verified instrument, gets no instrument id and is never linked, whatever its CIK"
@@ -90,6 +109,39 @@ class ReusePair:
     source_a: str
     source_b: str
     cik_relation: str  # same | different | missing
+    transition: str = "not_computable"  # TRANSITIONS; only judged for FIGI → FIGI pairs
+    days_between: int | None = None
+    previous_has_ticker_change_bound: bool = False
+
+
+def days_bucket(n: int | None) -> str:
+    if n is None:
+        return "unknown"
+    for lo, hi, label in DAYS_BUCKETS:
+        if n >= lo and (hi is None or n <= hi):
+            return label
+    return "unknown"
+
+
+def transition_of(t1: InstrumentTimeline, d1: date, d2: date, ticker: str) -> str:
+    """Where the previous owner stands on d2 (the next owner's active date). Never a
+    judgement about identity – only about what was observed."""
+    if d1 == d2:
+        return SAME_DATE
+    st = t1.state_on(d2)
+    if st == "active":
+        on_d2 = {o.ticker for o in t1.observations if o.effective_date == d2}
+        return PREV_ACTIVE_OTHER_TICKER if ticker not in on_d2 else TRANSITION_UNKNOWN
+    if st == "ambiguous":
+        return PREV_AMBIGUOUS
+    if st == "inactive":
+        return PREV_INACTIVE_ON_OR_BEFORE
+    inactive_dates = [o.effective_date for o in t1.observations if not o.active]
+    if any(d <= d2 for d in inactive_dates):
+        return PREV_INACTIVE_ON_OR_BEFORE
+    if inactive_dates:
+        return PREV_INACTIVE_LATER
+    return PREV_NOT_OBSERVED
 
 
 def reuse_pairs(timelines: Iterable[InstrumentTimeline]) -> list[ReusePair]:
@@ -105,10 +157,11 @@ def reuse_pairs(timelines: Iterable[InstrumentTimeline]) -> list[ReusePair]:
         if len({id(tl) for _, tl in lst}) < 2:
             continue
         ordered = sorted(lst, key=lambda x: (x[0], x[1].instrument_id))
-        for (_d1, t1), (d2, t2) in zip(ordered, ordered[1:], strict=False):
+        for (d1, t1), (d2, t2) in zip(ordered, ordered[1:], strict=False):
             if t1 is t2:
                 continue
             sa, sb = timeline_source(t1), timeline_source(t2)
+            transition, days, bound = "not_computable", None, False
             if sa == SRC_SURROGATE and sb == SRC_SURROGATE:
                 kind = SURROGATE_SUCCESSION
             elif sa == SRC_SURROGATE:
@@ -121,6 +174,9 @@ def reuse_pairs(timelines: Iterable[InstrumentTimeline]) -> list[ReusePair]:
                     for o in t1.observations
                 )
                 kind = FIGI_TO_FIGI_DOCUMENTED if documented else FIGI_TO_FIGI_UNEXPLAINED
+                transition = transition_of(t1, d1, d2, ticker)
+                days = (d2 - d1).days
+                bound = bool(t1.ticker_change_bounds)
             ca = {o.cik for o in t1.observations if o.cik}
             cb = {o.cik for o in t2.observations if o.cik}
             if not ca or not cb:
@@ -129,7 +185,7 @@ def reuse_pairs(timelines: Iterable[InstrumentTimeline]) -> list[ReusePair]:
                 rel = "same"
             else:
                 rel = "different"
-            out.append(ReusePair(ticker, kind, sa, sb, rel))
+            out.append(ReusePair(ticker, kind, sa, sb, rel, transition, days, bound))
     return out
 
 
@@ -153,6 +209,10 @@ class LinkDiagnostics:
     quarantine_single_reason: dict = field(default_factory=dict)
     quarantine_reason_cooccurrence: dict = field(default_factory=dict)
     reasons_overlap: bool = True
+    reason_set_by_confidence: dict = field(default_factory=dict)  # partition: one bucket each
+    reason_set_sum_check: bool = True
+    figi_to_figi_breakdown: dict = field(default_factory=dict)
+    composite_figi_conflict: dict = field(default_factory=dict)
     not_computable: list = field(default_factory=list)
     point_in_time: bool = False
     pit_verified: bool = False
@@ -192,11 +252,13 @@ def link_diagnostics(
             diag.eligible_total += 1
     # --- quarantine reasons: by confidence, counts, single-reason, co-occurrence
     by_conf: dict[str, Counter] = {c: Counter() for c in CONFIDENCES}
+    sets: dict[str, Counter] = {c: Counter() for c in CONFIDENCES}
     counts, single, pairs = Counter(), Counter(), Counter()
     for tl, rs in reasons_by_tl:
         if not rs:
             continue
         by_conf[tl.link_confidence].update(rs)
+        sets[tl.link_confidence]["|".join(rs)] += 1
         counts.update(rs)
         if len(rs) == 1:
             single[rs[0]] += 1
@@ -209,6 +271,19 @@ def link_diagnostics(
     diag.quarantine_reason_counts = dict(sorted(counts.items()))
     diag.quarantine_single_reason = dict(sorted(single.items()))
     diag.quarantine_reason_cooccurrence = dict(sorted(pairs.items()))
+    diag.reason_set_by_confidence = {c: dict(sorted(sets[c].items())) for c in CONFIDENCES}
+    diag.reason_set_sum_check = all(
+        sum(sets[c].values()) == sum(diag.quarantined_by_source_confidence[s][c] for s in SOURCES)
+        for c in CONFIDENCES
+    )
+    cfc = [tl for tl in timelines if "composite_figi_conflict" in tl.flags]
+    diag.composite_figi_conflict = {
+        "timelines": len(cfc),
+        "with_attribute_change": sum(1 for tl in cfc if "attribute_changed" in tl.flags),
+        "without_attribute_change": sum(1 for tl in cfc if "attribute_changed" not in tl.flags),
+        "note": "a composite FIGI is per listing venue; a change together with an exchange "
+        "change is expected, without one it is suspect – neither is resolved here",
+    }
     # --- surrogate rows per date, observation groups, FIGI coverage (from the inventories)
     rows_by_date: dict[str, Counter] = {}
     cover: dict[str, Counter] = {}
@@ -272,6 +347,24 @@ def link_diagnostics(
     tickers_by_kind: dict[str, set] = defaultdict(set)
     for p in prs:
         tickers_by_kind[p.kind].add(p.ticker)
+    breakdown = {}
+    for kind in (FIGI_TO_FIGI_DOCUMENTED, FIGI_TO_FIGI_UNEXPLAINED):
+        sel = [p for p in prs if p.kind == kind]
+        breakdown[kind] = {
+            "pairs": len(sel),
+            "by_transition": {t: sum(1 for p in sel if p.transition == t) for t in TRANSITIONS},
+            "by_days_between": dict(
+                sorted(Counter(days_bucket(p.days_between) for p in sel).items())
+            ),
+            "by_cik_relation": dict(sorted(Counter(p.cik_relation for p in sel).items())),
+            "previous_owner_has_ticker_change_bound": sum(
+                1 for p in sel if p.previous_has_ticker_change_bound
+            ),
+        }
+    breakdown["note"] = (
+        "transition describes what was observed of the previous owner on the next owner's "
+        "date; it never decides identity, releases nothing from quarantine and changes no flag"
+    )
     diag.reuse = {
         "pairs_total": len(prs),
         "pairs_by_kind": {k: kinds.get(k, 0) for k in REUSE_KINDS},
@@ -285,6 +378,7 @@ def link_diagnostics(
             "is neither proven reuse nor a proven false positive"
         ),
     }
+    diag.figi_to_figi_breakdown = breakdown
     if not inventories:
         diag.not_computable.append("surrogate_rows_by_date, observation_groups, figi_coverage")
     return diag
