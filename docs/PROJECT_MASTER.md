@@ -1,7 +1,7 @@
 # PROJECT_MASTER – qulla-trading-bot
 
 Projektets långsiktiga minne. Ersätter den ursprungliga projektbeskrivningen helt. Ändras bara vid beslut som påverkar mål, krav eller arkitektur.
-Aktuell status: `SESSION_HANDOFF.md`. Beslut och öppna frågor: `DECISIONS.md`. Strategiregler: `STRATEGY_SPEC.md`.
+Aktuell status: `SESSION_HANDOFF.md`. Beslut och öppna frågor: `DECISIONS.md`. Strategiregler: `STRATEGY_SPEC.md`. Forskningsprotokoll (körningsklasser, förhandsregistrering, reproducerbarhet): `RESEARCH_PROTOCOL.md` (F-001).
 
 ## 1. Mål
 

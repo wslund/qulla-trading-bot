@@ -123,7 +123,7 @@ Alla kostnader är parametrar och fylls av Q-003. Default tills dess: `commissio
 
 ## 12. Acceptans- och avbrottskriterier
 
-Sätts **före** första backtestet och ändras inte under fas 6. Nivåerna nedan är förslag (`[T]`), inte verifierade gränser för denna strategi; de blir beslut (D-xxx) först efter projektägarens godkännande.
+Sätts **före** första backtestet och ändras inte under fas 6. Nivåerna nedan var förslag (`[T]`) när v0.2 skrevs; de **fastställdes oförändrade genom D-012 (2026-10-27)** och gäller endast historisk prestationsutvärdering på verifierat PIT-universum (klass C i `RESEARCH_PROTOCOL.md`), aldrig pilot- eller rekonstruerade körningar (D-027). De är inte verifierade gränser för denna strategi i betydelsen empiriskt härledda – de är förhandsbestämda beslutsgränser.
 
 Två frågor besvaras separat:
 
@@ -174,6 +174,7 @@ Scannern enligt §1–4 skriver varje kandidat (även de som inte triggas) till 
 
 ## Versionshistorik
 
+- 0.2.2 (2026-12-13): §12 förtydligat – nivåerna fastställdes genom D-012 och gäller endast klass C enligt `RESEARCH_PROTOCOL.md`. Inga gränsvärden ändrade.
 - 0.2.1 (2026-10-25): §7 ersatt med hänvisning till `RISK_MODEL.md`. Inga regeländringar.
 - 0.2 (2026-10-25): efter granskning av v0.1. §2: `[Q]` och `[T]` separerade. §3: tightness-mått bytt till median av rullande 5-dagarsintervall, higher-lows-regel tillagd, `consol_min_days` 10→12. §5.1: samverkan ORB-high/breakoutnivå och tidsordning definierad. §5.2/§6: påståendet om "vidare stop" borttaget, invariant `stop < fill`, §6.1 exekveringsordning med konservativ hantering av tvetydiga samma-dagsutfall. §8: beslut vid stängning, exekvering nästa öppning. §11: blockbootstrap, regimuppdelning, kostnadskänslighet. §12: statistisk evidens (A) skild från affärsmål (B). Ej slutgodkänd.
 - 0.1 (2026-10-25): första utkast med `[Q]`-regler ur primärkällan, daily/intraday-separation, testprotokoll, acceptanskriterier och öppna parametrar. Ej granskad.
