@@ -112,7 +112,10 @@ def test_default_universe_is_pilot_and_bit_identical() -> None:
     ua = base.universe_audit
     assert ua["source"] == "pilot_list" and ua["mode"] == "pilot" and ua["universe_version"]
     assert ua["point_in_time"] is False and ua["not_in_universe"] == 0
-    assert ua["valid_for_evaluation"] is True and ua["invalid_reasons"] == []
+    # R-003: a pilot list is a function test (D-012); same reason as run_trades.py (R-001)
+    assert ua["valid_for_evaluation"] is False
+    assert ua["invalid_reasons"] == ["pilot_universe_not_point_in_time"]
+    assert ua["universe_grade"] == "pilot" and ua["pit_verified"] is False
     assert ua["instrument_map"] == {"AAA": "AAA", "BBB": "BBB"}
     assert ua["membership"]["knowledge_gap_share"] is None  # pilot has no facts to date
     assert base.summary()["versions"]["universe_version"] == ua["universe_version"]
