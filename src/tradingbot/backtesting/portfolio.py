@@ -105,6 +105,7 @@ UNRESOLVED_DELISTING = "unresolved_delisting"
 DELISTING_NOT_EXECUTED = "delisting_not_executed"
 QUALITY_FAIL = "universe_quality_fail"
 SPARSE_COVERAGE_REASON = "universe_sparse_coverage"
+RECONSTRUCTED_REASON = "universe_reconstructed"  # D-027
 DAILY = "daily"
 ORB = "orb"
 MinuteBarsLoader = Callable[[str, date], "pd.DataFrame | None"]
@@ -284,6 +285,12 @@ def run_portfolio(
     if audit_u["quality"]["status"] == "FAIL":
         audit_u["valid_for_evaluation"] = False
         audit_u["invalid_reasons"].append(QUALITY_FAIL)
+    if desc.get("universe_grade") == "reconstructed":
+        # D-027: an effective-dated reconstruction is never point-in-time, dense or sparse,
+        # whatever the version suffix says. The research run is allowed; its result is never
+        # a valid historical evaluation. Trades, orders and positions are untouched.
+        audit_u["valid_for_evaluation"] = False
+        audit_u["invalid_reasons"].append(RECONSTRUCTED_REASON)
     if desc.get("coverage") in SPARSE_COVERAGE:
         # a research run can complete technically, but a universe with observation gaps wider
         # than the policy threshold is never a valid historical evaluation (3B-2)
