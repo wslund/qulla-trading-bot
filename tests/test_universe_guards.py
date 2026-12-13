@@ -16,6 +16,7 @@ from tradingbot.backtesting.portfolio import (
 from tradingbot.backtesting.report import build_report, render_text, write_run
 from tradingbot.backtesting.universe import (
     EVALUATION,
+    PILOT_NOT_PIT_REASON,
     RESEARCH,
     PilotUniverse,
     PointInTimeUniverse,
@@ -24,7 +25,14 @@ from tradingbot.backtesting.universe import (
     refuse_evaluation_if_reconstructed,
 )
 from tradingbot.data.universe_build import ModelPolicy, timeline_to_model
-from tradingbot.data.universe_model import OBSERVED, Instrument, Listing, TickerSpan, UniverseModel
+from tradingbot.data.universe_model import (
+    OBSERVED,
+    Instrument,
+    Issue,
+    Listing,
+    TickerSpan,
+    UniverseModel,
+)
 from tradingbot.data.universe_timeline import link_inventories
 
 from .test_portfolio import params, universe
@@ -140,7 +148,8 @@ def test_pilot_and_unlabelled_models_are_graded_without_pit_evidence():
     assert u.describe()["universe_grade"] == "pit" and u.describe()["pit_verified"] is False
     base = run_portfolio(series, cands, params())
     assert base.universe_audit["universe_grade"] == "pilot"
-    assert base.universe_audit["valid_for_evaluation"] is True  # legacy flows unchanged
+    assert base.universe_audit["valid_for_evaluation"] is False  # R-003: pilot never valid
+    assert base.universe_audit["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
     pit = run_portfolio(series, cands, params(), universe=u)
     assert (
         pit.universe_audit["universe_grade"] == "pit"
@@ -319,7 +328,8 @@ def test_dense_reconstructed_research_run_is_invalid_for_evaluation_by_grade_alo
     assert [(x.ticker, x.entry_date, x.exit_date) for x in res.trades] == [
         (x.ticker, x.entry_date, x.exit_date) for x in pilot.trades
     ]
-    assert pilot.universe_audit["valid_for_evaluation"] is True
+    assert pilot.universe_audit["valid_for_evaluation"] is False  # R-003
+    assert pilot.universe_audit["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
     assert RECONSTRUCTED_REASON not in pilot.universe_audit["invalid_reasons"]
 
 
@@ -331,4 +341,71 @@ def test_pit_and_pilot_universes_do_not_get_the_reconstructed_reason():
     assert RECONSTRUCTED_REASON not in res.universe_audit["invalid_reasons"]
     res_p = run_portfolio(series, cands, params(), universe=PilotUniverse(list(series)))
     assert RECONSTRUCTED_REASON not in res_p.universe_audit["invalid_reasons"]
-    assert res_p.universe_audit["valid_for_evaluation"] is True
+    assert res_p.universe_audit["invalid_reasons"] == [PILOT_NOT_PIT_REASON]  # R-003
+    # a PIT-graded model gets neither reason
+    assert PILOT_NOT_PIT_REASON not in res.universe_audit["invalid_reasons"]
+    assert res.universe_audit["valid_for_evaluation"] is True
+
+
+# --- R-003: pilot portfolios are never valid evaluations ----------------------------------------
+
+
+def test_pilot_portfolio_is_a_function_test_never_a_valid_evaluation(tmp_path):
+    series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
+    default = run_portfolio(series, cands, params())  # engine default universe
+    explicit = run_portfolio(series, cands, params(), universe=PilotUniverse(list(series)))
+    for res in (default, explicit):
+        ua = res.universe_audit
+        assert ua["universe_grade"] == "pilot" and ua["valid_for_evaluation"] is False
+        assert ua["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
+        assert ua["point_in_time"] is False and ua["pit_verified"] is False
+        rep = build_report(res)
+        s = rep["summary"]
+        assert s["performance"]["valid_for_evaluation"] is False
+        assert s["performance"]["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
+        assert s["universe"]["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
+        assert not rep["equity_curve"]["valid_for_evaluation"].any()
+        text = render_text(s)
+        assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING: pilot_universe_not_point_in_time" in text
+        assert "Slut-equity" not in text and "REKONSTRUERAT UNIVERSUM" not in text
+    # trades, rejections, capital and performance numbers are what they were (status only)
+    assert [(x.ticker, x.entry_date, x.exit_date, x.pnl_net_usd) for x in default.trades] == [
+        (x.ticker, x.entry_date, x.exit_date, x.pnl_net_usd) for x in explicit.trades
+    ]
+    assert len(default.trades) == 1 and default.account.equity_usd == explicit.account.equity_usd
+    perf = build_report(default)["summary"]["performance"]["all_trades"]
+    assert perf["n"] == 1 and perf["sum_net_usd"] == pytest.approx(default.trades[0].pnl_net_usd)
+    out = write_run(default, tmp_path, run_id="pilot", args={})
+    sm = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert sm["performance"]["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
+    assert sm["universe"]["universe_grade"] == "pilot" and sm["universe"]["pit_verified"] is False
+
+
+def test_pilot_run_without_trades_and_with_quality_fail_lists_each_reason_once():
+    series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
+    for s in series.values():
+        i0 = int(s.index[s["date"] == t0][0])
+        flat = float(s.loc[i0 - 1, "close"])
+        s.loc[i0:, ["open", "high", "low", "close", "adj_close"]] = flat
+    res = run_portfolio(series, cands, params())
+    assert len(res.trades) == 0
+    assert res.universe_audit["invalid_reasons"] == [PILOT_NOT_PIT_REASON]
+    # quality FAIL on top: both reasons, no duplicates
+    qfail = PilotUniverse(list(series))
+    qfail.quality = lambda bars: [Issue("FAIL", "listings", "synthetic")]  # type: ignore[method-assign]
+    res2 = run_portfolio(series, cands, params(), universe=qfail)
+    reasons = res2.universe_audit["invalid_reasons"]
+    assert sorted(reasons) == sorted(["universe_quality_fail", PILOT_NOT_PIT_REASON])
+    assert len(reasons) == len(set(reasons))
+
+
+def test_f002_pilot_reference_run_is_a_technical_reference_only():
+    """F-002 scenario P: explicit pilot universe in evaluation mode is allowed, keeps its
+    pilot grade and is never reported as a valid performance evaluation."""
+    series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
+    uni = PilotUniverse(series, version=f"pilot-{len(series)}")
+    res = run_portfolio(series, cands, params(), universe=uni)
+    ua = res.universe_audit
+    assert ua["universe_version"] == "pilot-1" and ua["universe_grade"] == "pilot"
+    assert ua["valid_for_evaluation"] is False and PILOT_NOT_PIT_REASON in ua["invalid_reasons"]
+    assert RECONSTRUCTED_REASON not in ua["invalid_reasons"]

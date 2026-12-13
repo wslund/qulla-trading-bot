@@ -153,6 +153,8 @@ HasBar = Callable[[str, date], bool | None]  # (instrument_id, day) -> bar with 
 
 
 GRADE_PIT, GRADE_RECONSTRUCTED, GRADE_PILOT = "pit", "reconstructed", "pilot"
+# R-001/R-003: the machine-readable reason a pilot universe is never a valid evaluation
+PILOT_NOT_PIT_REASON = "pilot_universe_not_point_in_time"
 RECON_VERSION_PREFIX = "massive-recon-"
 SPARSE_COVERAGE = ("sparse", "single")
 

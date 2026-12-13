@@ -9,7 +9,7 @@ Syfte: varje körning ska kunna svara på tre frågor *innan* resultatet läses 
 
 | Klass | Universum | Maskinläsbart | Får användas till | Får **inte** användas till |
 |---|---|---|---|---|
-| **A. Funktionstest** | pilotdata (`PilotUniverse`, `run_trades.py`) | `universe_grade=pilot`, `point_in_time=false`, `pit_verified=false`; i `run_trades.py` dessutom `valid_for_evaluation=false`, `invalid_reasons=["pilot_universe_not_point_in_time"]` (R-001). I `run_portfolio.py` ger auditen i dag inget pilotskäl (flaggan kan stå `true`) – klassen gäller ändå; se F-002 och förslaget R-003 | verifiera scanner, signaler, risk, orderhantering, rapportering; felsökning; regressioner | påstå historisk lönsamhet eller statistiskt belagd edge; optimera på pilotresultat och kalla utfallet oberoende validering |
+| **A. Funktionstest** | pilotdata (`PilotUniverse` i `run_portfolio.py`, eller `run_trades.py`) | `universe_grade=pilot`, `valid_for_evaluation=false`, `invalid_reasons=["pilot_universe_not_point_in_time"]`, `pit_verified=false`, `point_in_time=false` (R-001 i `run_trades.py`, R-003 i portföljauditen) | verifiera scanner, signaler, risk, orderhantering, rapportering; felsökning; regressioner | påstå historisk lönsamhet eller statistiskt belagd edge; optimera på pilotresultat och kalla utfallet oberoende validering |
 | **B. Diagnostisk forskning** | rekonstruerat universum (`massive-recon-…`, `mode="research"`) | `universe_grade=reconstructed`, `valid_for_evaluation=false`, `invalid_reasons` ⊇ `["universe_reconstructed"]` (D-027), `point_in_time=false`, `pit_verified=false` | datatäckning, identitetsosäkerhet, kunskapsgap, avslag; teknisk känslighet för *förhandsdefinierade* antaganden; simuleringsbeteende uttryckligen som diagnostik | godkänna historisk prestationsutvärdering; slutsatser om positiv edge ur P&L, EV, profit factor eller drawdown; välja "vinnande" parametrar på rekonstruerade resultat och presentera dem som oberoende validerade |
 | **C. Historisk prestationsutvärdering** | PIT-universum inkl. avnoterade (spec §11.1) med uppfyllda grindar (§3.3 nedan) | `universe_grade=pit` **och** verifierade grindar; `pit_verified=false` betyder att PIT-korrekthet inte är verifierad | acceptanskriterierna i §5 | allt annat |
 
@@ -107,5 +107,6 @@ Körningar utan tillräcklig PIT-kvalitet får användas för teknisk diagnostik
 Dokumentation. Ingen kod, inga nya datakällor eller kostnader, inga ändringar i scanner, strategi, risk, simulering eller rapporternas säkerhetsfält, inga retroaktiva ändringar av befintliga forskningsresultat, inga påståenden om verifierad handelsfördel. Exempel och registreringar i Git är instrumentneutrala (inga tickers, FIGI, CIK).
 
 ## Versionshistorik
+- 1.0.2 (2026-12-13): §1 rad A – R-003 genomförd; pilot är maskinläsbart ogiltig i båda simuleringsvägarna.
 - 1.0.1 (2026-12-13): §1 rad A förtydligad – portföljauditen saknar i dag pilotskäl (R-003 föreslaget). Inga regler ändrade.
 - 1.0 (2026-12-13): F-001 – första fastställda version.

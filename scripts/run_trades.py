@@ -39,7 +39,7 @@ from tradingbot.backtesting.trades import (
     summarize,
     trades_frame,
 )
-from tradingbot.backtesting.universe import GRADE_PILOT
+from tradingbot.backtesting.universe import GRADE_PILOT, PILOT_NOT_PIT_REASON
 from tradingbot.data.intraday import IntradayStore
 from tradingbot.data.store import ParquetStore
 from tradingbot.risk.costs import IBKR_FIXED, IBKR_TIERED, CostParams
@@ -48,7 +48,6 @@ from tradingbot.signals.daily_trigger import TriggerParams
 from tradingbot.signals.orb import OrbParams
 from tradingbot.signals.state import SetupRegistry
 
-PILOT_NOT_PIT_REASON = "pilot_universe_not_point_in_time"  # R-001
 FUNCTION_TEST_NOTE = "function test on pilot data (D-012); not evidence of edge"
 
 

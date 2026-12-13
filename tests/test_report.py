@@ -117,7 +117,12 @@ def test_zero_trade_run_reports_cleanly() -> None:
         and rep["rejections"]["portfolio"] == {}
     )
     text = render_text(rep)
-    assert "n=0" in text and "PF=–" in text and "reservation_blocked_fills=0" in text
+    # R-003: a pilot run is a function test – the performance rows are withheld, the limits
+    # line and the machine-readable reason stay
+    assert rep["performance"]["valid_for_evaluation"] is False
+    assert rep["performance"]["invalid_reasons"] == ["pilot_universe_not_point_in_time"]
+    assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING: pilot_universe_not_point_in_time" in text
+    assert "n=0" not in text and "PF=–" not in text and "reservation_blocked_fills=0" in text
 
 
 # --- rejection classification ---

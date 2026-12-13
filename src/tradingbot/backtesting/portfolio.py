@@ -75,6 +75,8 @@ from tradingbot.backtesting.trades import (
 )
 from tradingbot.backtesting.trades import apply_split as split_position
 from tradingbot.backtesting.universe import (
+    GRADE_PILOT,
+    PILOT_NOT_PIT_REASON,
     SPARSE_COVERAGE,
     PilotUniverse,
     Universe,
@@ -285,6 +287,12 @@ def run_portfolio(
     if audit_u["quality"]["status"] == "FAIL":
         audit_u["valid_for_evaluation"] = False
         audit_u["invalid_reasons"].append(QUALITY_FAIL)
+    if desc.get("universe_grade") == GRADE_PILOT:
+        # R-003: a pilot list (explicit PilotUniverse or the engine default) has no point-in-
+        # time universe; the run is a function test (D-012), never a valid evaluation. Same
+        # reason as run_trades.py (R-001). Trades, orders and positions are untouched.
+        audit_u["valid_for_evaluation"] = False
+        audit_u["invalid_reasons"].append(PILOT_NOT_PIT_REASON)
     if desc.get("universe_grade") == "reconstructed":
         # D-027: an effective-dated reconstruction is never point-in-time, dense or sparse,
         # whatever the version suffix says. The research run is allowed; its result is never
