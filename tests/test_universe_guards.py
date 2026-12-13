@@ -8,7 +8,11 @@ from datetime import date, timedelta
 
 import pytest
 
-from tradingbot.backtesting.portfolio import SPARSE_COVERAGE_REASON, run_portfolio
+from tradingbot.backtesting.portfolio import (
+    RECONSTRUCTED_REASON,
+    SPARSE_COVERAGE_REASON,
+    run_portfolio,
+)
 from tradingbot.backtesting.report import build_report, render_text, write_run
 from tradingbot.backtesting.universe import (
     EVALUATION,
@@ -177,18 +181,22 @@ def test_sparse_reconstructed_research_run_completes_but_is_invalid_for_evaluati
     ua = res.universe_audit
     assert len(res.trades) == 1  # technically a successful research run
     assert ua["universe_grade"] == "reconstructed" and ua["coverage"] == "sparse"
-    assert ua["valid_for_evaluation"] is False and ua["invalid_reasons"] == [SPARSE_COVERAGE_REASON]
+    assert ua["valid_for_evaluation"] is False
+    assert ua["invalid_reasons"] == [RECONSTRUCTED_REASON, SPARSE_COVERAGE_REASON]  # D-027 + 3B-2
     rep = build_report(res)
     s = rep["summary"]
     assert (
         s["universe"]["universe_grade"] == "reconstructed" and s["universe"]["coverage"] == "sparse"
     )
     assert s["performance"]["valid_for_evaluation"] is False
-    assert s["performance"]["invalid_reasons"] == [SPARSE_COVERAGE_REASON]
+    assert s["performance"]["invalid_reasons"] == [RECONSTRUCTED_REASON, SPARSE_COVERAGE_REASON]
     assert not rep["equity_curve"]["valid_for_evaluation"].any()
     text = render_text(s)
     assert "REKONSTRUERAT UNIVERSUM" in text and "täckning sparse" in text
-    assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING: universe_sparse_coverage" in text
+    assert (
+        "EJ GILTIG FÖR PRESTANDAUTVÄRDERING: universe_reconstructed, universe_sparse_coverage"
+        in text
+    )
     assert "grade=reconstructed" in text and "Slut-equity" not in text
     out = write_run(res, tmp_path, run_id="r", args={})
     cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
@@ -200,15 +208,18 @@ def test_sparse_reconstructed_research_run_completes_but_is_invalid_for_evaluati
     assert sm["universe"]["pit_verified"] is False and sm["universe"]["grade_basis"]
 
 
-def test_dense_reconstructed_research_run_has_no_sparse_reason():
+def test_dense_reconstructed_research_run_has_no_sparse_reason_but_is_reconstructed():
     series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
     m = _recon_for_series(series, sparse=False)
     res = run_portfolio(series, cands, params(), universe=PointInTimeUniverse(m, mode=RESEARCH))
     ua = res.universe_audit
-    assert ua["coverage"] == "dense" and ua["invalid_reasons"] == [] and ua["valid_for_evaluation"]
-    assert ua["universe_grade"] == "reconstructed"  # valid integrity-wise, still never PIT
+    assert ua["coverage"] == "dense" and SPARSE_COVERAGE_REASON not in ua["invalid_reasons"]
+    # D-027: dense coverage is not PIT verification – the grade alone invalidates
+    assert ua["invalid_reasons"] == [RECONSTRUCTED_REASON] and not ua["valid_for_evaluation"]
+    assert ua["universe_grade"] == "reconstructed"
     text = render_text(build_report(res)["summary"])
-    assert "REKONSTRUERAT UNIVERSUM" in text and "EJ GILTIG" not in text
+    assert "REKONSTRUERAT UNIVERSUM" in text
+    assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING: universe_reconstructed" in text
 
 
 # --- serialisation -------------------------------------------------------------------------------
@@ -275,16 +286,49 @@ def test_dense_reconstructed_model_is_refused_for_evaluation_without_sparse_suff
     assert sm["universe"]["pit_verified"] is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open decision (4E): a dense reconstructed research run is still valid_for_evaluation "
-    "=True in the audit; only sparse coverage and quality FAIL invalidate it. Making "
-    "universe_grade=reconstructed itself an invalid_reason is a portfolio-audit policy change "
-    "that needs the owner's explicit go-ahead (DECISIONS.md).",
-)
-def test_dense_reconstructed_research_run_is_invalid_for_evaluation_by_grade_alone():
+def test_dense_reconstructed_research_run_is_invalid_for_evaluation_by_grade_alone(tmp_path):
+    """D-027: the former xfail. Research allowed, never valid for evaluation, machine-readable
+    reason everywhere, trades untouched."""
     series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
     m = _dense_recon_no_suffix(series)
+    with pytest.raises(UniverseError):
+        PointInTimeUniverse(m, mode=EVALUATION)
     res = run_portfolio(series, cands, params(), universe=PointInTimeUniverse(m, mode=RESEARCH))
-    assert res.universe_audit["valid_for_evaluation"] is False
-    assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING" in render_text(build_report(res)["summary"])
+    ua = res.universe_audit
+    assert ua["valid_for_evaluation"] is False and ua["invalid_reasons"] == [RECONSTRUCTED_REASON]
+    assert ua["pit_verified"] is False if "pit_verified" in ua else True
+    rep = build_report(res)
+    s = rep["summary"]
+    assert s["performance"]["valid_for_evaluation"] is False
+    assert s["performance"]["invalid_reasons"] == [RECONSTRUCTED_REASON]
+    assert not rep["equity_curve"]["valid_for_evaluation"].any()
+    text = render_text(s)
+    assert "EJ GILTIG FÖR PRESTANDAUTVÄRDERING: universe_reconstructed" in text
+    assert "REKONSTRUERAT UNIVERSUM" in text and "Slut-equity" not in text
+    out = write_run(res, tmp_path, run_id="d027", args={})
+    sm = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert sm["performance"]["valid_for_evaluation"] is False
+    assert sm["performance"]["invalid_reasons"] == [RECONSTRUCTED_REASON]
+    assert sm["universe"]["pit_verified"] is False and sm["universe"]["coverage"] == "dense"
+    cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
+    assert cfg["universe"]["universe_grade"] == "reconstructed"
+    assert cfg["universe"]["point_in_time"] is False
+    # the audit changes the status only: same trades as the pilot universe on the same data
+    pilot = run_portfolio(series, cands, params())
+    assert len(res.trades) == len(pilot.trades) == 1
+    assert [(x.ticker, x.entry_date, x.exit_date) for x in res.trades] == [
+        (x.ticker, x.entry_date, x.exit_date) for x in pilot.trades
+    ]
+    assert pilot.universe_audit["valid_for_evaluation"] is True
+    assert RECONSTRUCTED_REASON not in pilot.universe_audit["invalid_reasons"]
+
+
+def test_pit_and_pilot_universes_do_not_get_the_reconstructed_reason():
+    series, cands, t0, f = universe(RISE_THEN_FADE, ["AAA"])
+    m = model_for(series)  # unlabelled model: graded without PIT evidence, not reconstructed
+    assert classify_model(m)["universe_grade"] != "reconstructed"
+    res = run_portfolio(series, cands, params(), universe=PointInTimeUniverse(m, mode=EVALUATION))
+    assert RECONSTRUCTED_REASON not in res.universe_audit["invalid_reasons"]
+    res_p = run_portfolio(series, cands, params(), universe=PilotUniverse(list(series)))
+    assert RECONSTRUCTED_REASON not in res_p.universe_audit["invalid_reasons"]
+    assert res_p.universe_audit["valid_for_evaluation"] is True
