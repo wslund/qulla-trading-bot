@@ -41,6 +41,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from tradingbot.backtesting.manifest import InputManifest, git_dirty, run_identity
 from tradingbot.backtesting.portfolio import PortfolioResult, rejections_frame
 from tradingbot.backtesting.trades import trades_frame
 
@@ -380,10 +381,18 @@ def config_hash(config: dict) -> str:
 
 
 def write_run(
-    result: PortfolioResult, out_dir: Path, *, run_id: str | None = None, args: dict | None = None
+    result: PortfolioResult,
+    out_dir: Path,
+    *,
+    run_id: str | None = None,
+    args: dict | None = None,
+    manifest: InputManifest | None = None,
 ) -> Path:
     """Write trades, rejections, reservations, decisions, ledger, equity curve, summary and
-    the reproducible config under out_dir/<run_id>/."""
+    the reproducible config under out_dir/<run_id>/. With an ``InputManifest`` (R-002) the
+    run also gets ``input_manifest.json`` and the identity fields (``input_manifest_hash``,
+    ``experiment_fingerprint``, ``git_dirty``) in config.json and summary.json; the existing
+    ``config_hash`` and ``run_id`` are unchanged."""
     config = {
         "params": params_to_dict(result.params),
         "args": {
@@ -413,12 +422,23 @@ def write_run(
     hashed = {k: v for k, v in config.items() if k != "git_commit"}
     hashed["args"] = {k: v for k, v in hashed["args"].items() if k != "run_id"}
     config["config_hash"] = config_hash(hashed)
+    identity = run_identity(
+        config,
+        manifest,
+        commit=config["git_commit"],
+        dirty=git_dirty(),
+        config_hash_fn=config_hash,
+    )
+    config["identity"] = identity
     run_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "_" + config["config_hash"]
     d = Path(out_dir) / run_id
     d.mkdir(parents=True, exist_ok=True)
     rep = build_report(result)
     rep["summary"]["run_id"] = run_id
     rep["summary"]["config_hash"] = config["config_hash"]
+    rep["summary"]["identity"] = identity
+    if manifest is not None:
+        manifest.write(d / "input_manifest.json")
     if result.trades:
         trades_frame(result.trades).to_parquet(d / "trades.parquet", index=False)
     if result.rejections:
