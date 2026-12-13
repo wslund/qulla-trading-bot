@@ -27,6 +27,13 @@ import argparse
 import json
 from pathlib import Path
 
+from tradingbot.backtesting.manifest import (
+    InputManifest,
+    TrackedMinuteBars,
+    tracked_candidates,
+    tracked_series,
+    tracked_universe_model,
+)
 from tradingbot.backtesting.portfolio import PortfolioParams, run_portfolio
 from tradingbot.backtesting.priority import PriorityParams
 from tradingbot.backtesting.report import render_text, write_run
@@ -34,27 +41,27 @@ from tradingbot.backtesting.trades import ExitParams
 from tradingbot.backtesting.universe import PilotUniverse, PointInTimeUniverse
 from tradingbot.data.intraday import IntradayStore
 from tradingbot.data.store import ParquetStore
-from tradingbot.data.universe_model import UniverseModel
 from tradingbot.risk.costs import IBKR_FIXED, IBKR_TIERED, CostParams
 from tradingbot.risk.limits import LimitParams
 from tradingbot.risk.sizing import RiskParams
-from tradingbot.scanner.features import attach_splits
-from tradingbot.scanner.pipeline import build_candidates, read_candidates
 from tradingbot.signals.daily_trigger import TriggerParams
 from tradingbot.signals.orb import OrbParams
 
 
-def load_universe(store: ParquetStore, source: str, tickers: list[str], splits_from: str | None):
+def load_universe(
+    store: ParquetStore,
+    source: str,
+    tickers: list[str],
+    splits_from: str | None,
+    manifest: InputManifest | None = None,
+):
+    """Series and candidates per ticker; with a manifest (R-002) every file is hashed as read
+    and a missing candidate table is built first, exactly as before."""
+    manifest = manifest or InputManifest(store.root)
     series, cands = {}, {}
     for t in tickers:
-        s = store.read_processed(source, t)
-        if splits_from:
-            s = attach_splits(s, store.read_processed(splits_from, t))
-        try:
-            c = read_candidates(store, source, t)
-        except FileNotFoundError:
-            build_candidates(store, source, t)
-            c = read_candidates(store, source, t)
+        s = tracked_series(store, manifest, source, t, splits_from)
+        c = tracked_candidates(store, manifest, source, t)
         series[t.upper()], cands[t.upper()] = s, c
     return series, cands
 
@@ -120,17 +127,26 @@ def main(argv: list[str] | None = None) -> Path:
         orb=OrbParams(orb_minutes=args.orb_minutes),
     )
     store = ParquetStore(args.data_dir)
-    series, cands = load_universe(store, args.source, args.tickers, args.splits_from)
-    loader = IntradayStore(args.data_dir).read_latest if args.entry_model == "orb" else None
+    manifest = InputManifest(args.data_dir)  # R-002: exact input files, hashed as read
+    series, cands = load_universe(store, args.source, args.tickers, args.splits_from, manifest)
+    loader = (
+        TrackedMinuteBars(IntradayStore(args.data_dir), manifest)
+        if args.entry_model == "orb"
+        else None
+    )
     if args.universe == "pilot":
-        uni = PilotUniverse(series, version=f"pilot-{len(series)}")
+        uni = PilotUniverse(series, version=f"pilot-{len(series)}")  # explicitly pilot, no files
     else:
         uni = PointInTimeUniverse(
-            UniverseModel.read(args.data_dir, args.universe), mode=args.universe_mode
+            tracked_universe_model(args.data_dir, manifest, args.universe), mode=args.universe_mode
         )
     result = run_portfolio(series, cands, params, minute_bars=loader, universe=uni)
     out = write_run(
-        result, args.data_dir / "portfolio" / args.source, run_id=args.run_id, args=vars(args)
+        result,
+        args.data_dir / "portfolio" / args.source,
+        run_id=args.run_id,
+        args=vars(args),
+        manifest=manifest,
     )
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     print(render_text(summary))

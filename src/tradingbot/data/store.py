@@ -90,7 +90,14 @@ class ParquetStore:
         return p
 
     def read_processed(self, source: str, ticker: str) -> pd.DataFrame:
-        df = pd.read_parquet(self.processed_path(source, ticker))
+        return self.validate_processed(
+            pd.read_parquet(self.processed_path(source, ticker)), source, ticker
+        )
+
+    @staticmethod
+    def validate_processed(df: pd.DataFrame, source: str, ticker: str) -> pd.DataFrame:
+        """The schema check ``read_processed`` applies; shared with readers that parse the
+        file from already-hashed bytes (R-002)."""
         if "price_basis" not in df.columns:
             raise ValueError(
                 f"{source}/{ticker}: stored with schema v1 (no price_basis); re-run ingest"

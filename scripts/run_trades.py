@@ -23,6 +23,15 @@ from pathlib import Path
 
 import pandas as pd
 
+from tradingbot.backtesting.manifest import (
+    InputManifest,
+    TrackedMinuteBars,
+    git_dirty,
+    run_identity,
+    tracked_candidates,
+    tracked_series,
+)
+from tradingbot.backtesting.report import config_hash, git_commit
 from tradingbot.backtesting.trades import (
     ExitParams,
     rejections_frame,
@@ -35,8 +44,6 @@ from tradingbot.data.intraday import IntradayStore
 from tradingbot.data.store import ParquetStore
 from tradingbot.risk.costs import IBKR_FIXED, IBKR_TIERED, CostParams
 from tradingbot.risk.sizing import RiskApprover, RiskParams, account_from_sek
-from tradingbot.scanner.features import attach_splits
-from tradingbot.scanner.pipeline import build_candidates, read_candidates
 from tradingbot.signals.daily_trigger import TriggerParams
 from tradingbot.signals.orb import OrbParams
 from tradingbot.signals.state import SetupRegistry
@@ -87,18 +94,13 @@ def main(argv: list[str] | None = None) -> Path:
     approver = RiskApprover(account_from_sek(args.equity_sek, costs), risk, costs)
     trigger = TriggerParams(slippage_bps=args.slippage)
     registry = SetupRegistry()
+    manifest = InputManifest(args.data_dir)  # R-002: exact input files, hashed as read
     istore = IntradayStore(args.data_dir)
-    minute_bars = istore.read_latest if args.entry_model == "orb" else None
+    minute_bars = TrackedMinuteBars(istore, manifest) if args.entry_model == "orb" else None
     trades, rejections = [], []
     for ticker in args.tickers:
-        series = store.read_processed(args.source, ticker)
-        if args.splits_from:
-            series = attach_splits(series, store.read_processed(args.splits_from, ticker))
-        try:
-            cands = read_candidates(store, args.source, ticker)
-        except FileNotFoundError:
-            build_candidates(store, args.source, ticker)
-            cands = read_candidates(store, args.source, ticker)
+        series = tracked_series(store, manifest, args.source, ticker, args.splits_from)
+        cands = tracked_candidates(store, manifest, args.source, ticker)
         t, r, _ = run_ticker(
             series,
             cands,
@@ -122,9 +124,17 @@ def main(argv: list[str] | None = None) -> Path:
     }
     summary["note"] = FUNCTION_TEST_NOTE
     summary.update(safety_fields())
+    summary["identity"] = run_identity(
+        {"params": summary["params"]},
+        manifest,
+        commit=git_commit(),
+        dirty=git_dirty(),
+        config_hash_fn=config_hash,
+    )
     run = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out = args.data_dir / "trades" / args.source
     out.mkdir(parents=True, exist_ok=True)
+    manifest.write(out / f"{run}.manifest.json")
     if trades:
         trades_frame(trades).to_parquet(out / f"{run}.trades.parquet", index=False)
     if rejections:
