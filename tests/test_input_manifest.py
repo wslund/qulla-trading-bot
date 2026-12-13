@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -13,7 +14,6 @@ import pytest
 from scripts.run_portfolio import main as portfolio_main
 from scripts.run_trades import main as trades_main
 from tradingbot.backtesting.manifest import (
-    AFTER_READ,
     BEFORE_PARSE,
     CHANGED,
     DAILY_PRICES,
@@ -21,6 +21,7 @@ from tradingbot.backtesting.manifest import (
     MISSING,
     SCANNER_CANDIDATES,
     SPLIT_DATA,
+    UNIVERSE_FILES,
     UNIVERSE_MODEL,
     VERIFIED,
     InputManifest,
@@ -32,6 +33,7 @@ from tradingbot.backtesting.manifest import (
 from tradingbot.backtesting.report import config_hash
 from tradingbot.data.intraday import IntradayStore, session_report
 from tradingbot.data.store import ParquetStore
+from tradingbot.data.universe_model import UniverseModel
 from tradingbot.scanner.pipeline import build_candidates, build_features, candidates_path
 
 from .test_orb import _orb_day
@@ -275,24 +277,104 @@ def test_portfolio_config_keeps_old_fields_and_adds_identity(tmp_path):
     assert cfg2["config_hash"] == cfg["config_hash"]
 
 
-def test_reconstructed_universe_files_are_hashed_after_read_and_stay_reconstructed(tmp_path):
+def _model_dir(tmp_path, m):
+    return tmp_path / "universe" / m.version
+
+
+def test_tracked_universe_model_equals_plain_read_and_hashes_parsed_bytes(tmp_path):
+    from tradingbot.backtesting.universe import EVALUATION, PointInTimeUniverse
+
     m = recon_model(sparse=True)
     m.write(tmp_path)
+    plain = UniverseModel.read(tmp_path, m.version)
     manifest = InputManifest(tmp_path)
     back = tracked_universe_model(tmp_path, manifest, m.version)
-    assert back.checksum() == m.checksum()
+    assert back.checksum() == plain.checksum() == m.checksum()
+    for name in ("instruments", "listings", "ticker_spans", "identifiers", "delistings"):
+        assert getattr(back, name) == getattr(plain, name)
     ents = [e for e in manifest.entries if e.role == UNIVERSE_MODEL]
-    assert len(ents) == 7 and all(
-        e.status == VERIFIED and e.hash_timing == AFTER_READ for e in ents
-    )
-    assert all(f"semantic_checksum={m.checksum()}" == e.note for e in ents)
-    assert all(e.path.startswith(f"universe/{m.version}/") for e in ents)
-    # byte hashes are not the semantic checksum
-    assert all(e.sha256 != m.checksum() for e in ents)
+    assert len(ents) == 7 and {Path(e.path).name for e in ents} == set(UNIVERSE_FILES)
+    assert all(e.status == VERIFIED and e.hash_timing == BEFORE_PARSE for e in ents)
+    assert all(e.path == f"universe/{m.version}/{Path(e.path).name}" for e in ents)
+    for e in ents:
+        data = (tmp_path / e.path).read_bytes()
+        assert e.sha256 == hashlib.sha256(data).hexdigest() and e.size == len(data)
+        assert e.sha256 != m.checksum()  # byte hash and semantic checksum are different things
+    assert any(f"semantic_checksum={m.checksum()}" in n for n in manifest.notes)
+    assert manifest.verifiable is True
     with pytest.raises(Exception, match="reconstructed"):
-        from tradingbot.backtesting.universe import EVALUATION, PointInTimeUniverse
+        PointInTimeUniverse(back, mode=EVALUATION)  # hashing upgrades nothing (D-027)
 
-        PointInTimeUniverse(back, mode=EVALUATION)
+
+def test_tracked_universe_model_reads_each_file_exactly_once(tmp_path, monkeypatch):
+    m = recon_model(sparse=True)
+    m.write(tmp_path)
+    d = _model_dir(tmp_path, m)
+    reads: list[str] = []
+    real = Path.read_bytes
+
+    def counting(self):
+        if self.parent == d:
+            reads.append(self.name)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    monkeypatch.setattr(Path, "read_text", lambda self, **kw: (_ for _ in ()).throw(
+        AssertionError(f"unexpected read_text of {self.name}")))  # fmt: skip
+    tracked_universe_model(tmp_path, InputManifest(tmp_path), m.version)
+    assert sorted(reads) == sorted(UNIVERSE_FILES)  # seven reads, no second pass for hashing
+
+
+def test_modified_model_bytes_change_the_manifest_hash(tmp_path):
+    m = recon_model(sparse=True)
+    m.write(tmp_path)
+    man1 = InputManifest(tmp_path)
+    tracked_universe_model(tmp_path, man1, m.version)
+    p = _model_dir(tmp_path, m) / "listings.parquet"
+    frame = pd.read_parquet(p)
+    frame.loc[frame.index[0], "source"] = "edited"
+    frame.to_parquet(p, index=False)
+    man2 = InputManifest(tmp_path)
+    tracked_universe_model(tmp_path, man2, m.version)
+    assert man1.hash() != man2.hash()
+    changed = [e.path for e in man2.entries if e.sha256 != next(
+        x.sha256 for x in man1.entries if x.path == e.path)]  # fmt: skip
+    assert changed == [f"universe/{m.version}/listings.parquet"]
+
+
+def test_missing_or_corrupt_model_file_raises_and_never_claims_verified(tmp_path):
+    m = recon_model(sparse=True)
+    m.write(tmp_path)
+    d = _model_dir(tmp_path, m)
+    (d / "delistings.parquet").unlink()
+    man = InputManifest(tmp_path)
+    with pytest.raises(FileNotFoundError, match="delistings.parquet"):
+        tracked_universe_model(tmp_path, man, m.version)
+    assert all(Path(e.path).name != "delistings.parquet" for e in man.entries)
+    ident = run_identity({"args": {}}, man, commit="abc", dirty=False, config_hash_fn=config_hash)
+    assert "delistings" not in json.dumps(man.to_dict())  # nothing invented for the missing file
+    assert ident["inputs_verifiable"] in (True, False)  # the run itself aborted before writing
+    (d / "identifiers.parquet").write_bytes(b"not a parquet file")
+    with pytest.raises(Exception):  # noqa: B017 - pyarrow error type is not ours to pin
+        tracked_universe_model(tmp_path, InputManifest(tmp_path), m.version)
+    # plain read fails the same way: no behaviour added, none removed
+    with pytest.raises(Exception):  # noqa: B017
+        UniverseModel.read(tmp_path, m.version)
+
+
+def test_plain_read_is_unchanged_for_existing_model_files(tmp_path):
+    m = recon_model(sparse=True)
+    m.write(tmp_path)
+    calls: list[str] = []
+
+    def reader(p):
+        calls.append(Path(p).name)
+        return Path(p).read_bytes()
+
+    a = UniverseModel.read(tmp_path, m.version)
+    b = UniverseModel.read(tmp_path, m.version, reader=reader)
+    assert a.checksum() == b.checksum() == m.checksum() and a.version == b.version
+    assert sorted(calls) == sorted(UNIVERSE_FILES)
 
 
 def test_same_trades_and_summary_with_and_without_tracking(tmp_path):

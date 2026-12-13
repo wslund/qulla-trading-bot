@@ -34,8 +34,9 @@ says what was listed in 2026 (see ``from_u0_snapshot`` note).
 from __future__ import annotations
 
 import hashlib
+import io
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from pathlib import Path
@@ -476,9 +477,15 @@ class UniverseModel:
         return d
 
     @classmethod
-    def read(cls, root: Path, version: str) -> UniverseModel:
+    def read(
+        cls, root: Path, version: str, *, reader: Callable[[Path], bytes] | None = None
+    ) -> UniverseModel:
+        """Read a stored model. ``reader`` (R-002B) supplies the bytes of each of the seven
+        files – default ``Path.read_bytes`` – so a caller that hashes inputs can hand in one
+        that hashes exactly the bytes parsed here; every file is read once, through it."""
         d = Path(root) / "universe" / version
-        man = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+        read = reader or (lambda p: Path(p).read_bytes())
+        man = json.loads(read(d / "manifest.json").decode("utf-8"))
         types = {
             "instruments": Instrument,
             "listings": Listing,
@@ -489,7 +496,7 @@ class UniverseModel:
         }
         model = cls(version=man["universe_version"], notes=man.get("notes", ""))
         for name, typ in types.items():
-            frame = pd.read_parquet(d / f"{name}.parquet")
+            frame = pd.read_parquet(io.BytesIO(read(d / f"{name}.parquet")))
             setattr(model, name, [typ(**_coerce(typ, rec)) for rec in frame.to_dict("records")])
         return model
 
