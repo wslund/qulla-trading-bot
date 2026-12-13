@@ -235,6 +235,10 @@ Verklig data (U2B-FREE-2A, 2026-11-20): 36 938 poster, 11 995 sannolika vanliga 
 - **Säkerhet:** `build_inventory`, `link_inventories`, `_flag_reused_tickers`, `timeline_to_model`, `UniverseModel`, `listed_from`, `TickerSpan`, medlemskap orörda (testat: checksum, `members()`, flaggor före/efter); rapporten vägras om nyckel/värde är ticker, FIGI, CIK eller instrument-id; terminalen visar bara ett kort aggregat.
 - **Inte mätbart i detta steg:** vilka av de 85 (härlett i 4B) odelade FIGI-tidslinjerna som är `exact` kontra `derived` ges nu direkt av gridet; storleken på `delisted_date`-revisioner (hinkar) och `composite_figi_conflict` med/utan börsbyte lämnas till ett senare steg.
 
+### 9.12 Säkerhetsregression och fördjupad FIGI-diagnostik (U2B-FREE-4E, 2026-12-13)
+**Del A – spärren för den täta modellen.** `massive-recon-2025-11-20-2026-11-20-last_observation` har max glapp 91 ≤ 95 ⇒ `coverage=dense`, inget `-sparse`-suffix, och `universe_sparse_coverage` fyrar inte. Test (`tests/test_universe_guards.py`): `PointInTimeUniverse(mode="evaluation")` vägras på label *eller* prefix (notes borttagna ⇒ fortfarande vägrat), `research` fungerar, `pit_verified=False`/`point_in_time=False` i describe, audit, summary.json och config.json, bannern "REKONSTRUERAT UNIVERSUM … aldrig utvärdering" visas. **Öppen beslutspunkt:** i audit är en tät rekonstruerad forskningskörning fortfarande `valid_for_evaluation=True` (bara gles täckning och kvalitets-FAIL ogiltigförklarar, 3B-2). Att låta `universe_grade=reconstructed` i sig vara `invalid_reason` (`universe_reconstructed`) är en policyändring i portföljmotorns audit; den dokumenteras som `xfail(strict=True)`-test tills ägaren beslutar (DECISIONS.md). Ingen policy ändrades i 4E.
+**Del B – diagnostik** (`universe_diagnostics`, read-only, inga flaggor/karantänregler ändrade): `reason_set_by_confidence` – histogram över hela orsaksmängder per konfidens, varje tidslinje i exakt en hink, `reason_set_sum_check` mot `quarantined_by_source_confidence`; `figi_to_figi_breakdown` – dokumenterade och oförklarade FIGI→FIGI-par separat, per övergång (`same_effective_date`, `previous_owner_active_other_ticker`, `previous_owner_ambiguous_state`, `previous_owner_inactive_on_or_before`, `previous_owner_inactive_later`, `previous_owner_not_observed`, `unknown`; prioritet i den ordningen), dagar mellan (hinkar 0/1–100/101–200/>200), CIK-relation och om föregående ägare bär ett `TickerChangeBound` – övergången beskriver vad som observerats, aldrig identitet; `composite_figi_conflict` med/utan `attribute_changed`. Terminalen skriver en rad per mått.
+
 ## 10. Stegvis plan
 
 | Steg | Innehåll | Kostnad | Resultat |
@@ -299,11 +303,15 @@ Implementerat enligt §9.10; 17 offlinetester i `tests/test_bar_classify.py` (46
 ### 11.13 U2B-FREE-4C (2026-12-13) – identitetsdiagnostik
 Implementerat enligt §9.11; 11 offlinetester i `tests/test_universe_diagnostics.py` (478 totalt): FIGI-lös ticker på tre datum förblir tre identiteter och ger 0 instrument i modellen; observationsgrupp med samma CIK slås inte ihop; surrogatsuccession skild från verifierad återanvändning; FIGI→FIGI dokumenterad/oförklarad med CIK-relation; källa×konfidens-grid summerar till totalerna; karantänorsaker bland `exact` och överlappande; checksum, `members()`, `listed_from` och flaggor oförändrade; determinism; inga identifierare (skrivning vägras); CLI. `pit_verified` förblir `False`.
 
-### 11.14 Läge efter U0
+### 11.14 U2B-FREE-4E (2026-12-13) – säkerhetsregression och FIGI-diagnostik
+Implementerat enligt §9.12; 8 nya tester (485 godkända + 1 xfail som markerar den öppna beslutspunkten): tät rekonstruerad modell utan suffix vägras i evaluation och fungerar i research; samma-datum-konflikt; föregående ägare aktiv under annan ticker (förblir oförklarad, i karantän); ej observerad kontra senare inaktiv kontra dokumenterad; orsaksmängder utan dubbelräkning; composite-konflikt med/utan attributändring; determinism och inga identifierare; checksum och flaggor oförändrade.
+
+### 11.15 Läge efter U0
 
 U0 implementerat: `data/snapshots.py` + `scripts/snapshot_listings.py` (D-019). Öppna beslut inför U1, formulerade som förslag i `DECISIONS.md`: **D-020** avnoteringsvärdering i fem kategorier där okänt utfall aldrig tyst påverkar huvudresultatet (`unresolved_delisting`), **D-021** T−1-medlemskap för nya köp skilt från corporate actions i befintliga positioner, **D-022** `instrument_id`/tickerintervall/`match_confidence`, **D-023** effektiv tid kontra kunskapstid (`observed_at`). §3:s tabell ska läsas med D-020: "värde 0" gäller bara kategori 4 (verifierat värdelös); allt osäkert går till den olösta gruppen. Kvarstående val före U1-kod: L2-definition (stapel + volym > 0; minsta antal staplar?), om L3 stannar i scannern, spin-off-hantering i `adj_factor`.
 
 ## Versionshistorik
+- 0.14 (2026-12-13): U2B-FREE-4E – §9.12 spärrtest för tät modell (öppen beslutspunkt om audit), FIGI→FIGI-övergångar, orsaksmängder, §11.14.
 - 0.13 (2026-12-13): U2B-FREE-4C – §9.11 read-only identitetsdiagnostik, §11.13.
 - 0.12 (2026-12-06): U2B-FREE-3C-2b – §9.10 klassificering av ägarlösa staplar, aktivitetsstöd, `apply_bar_evidence` uppskjutet, §11.12.
 - 0.11 (2026-12-06): U2B-FREE-3C-2a – §9.9 lokal prishistorik som evidens (read-only), §11.11.
