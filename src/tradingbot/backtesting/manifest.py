@@ -10,9 +10,10 @@ between reading and hashing. A role whose file is missing is recorded as ``missi
 its session and no invented hash. A path recorded twice with different bytes marks the run
 ``verifiable=False`` (``changed_during_run``).
 
-The universe model is the one exception: ``UniverseModel.read`` opens its seven files
-itself, so they are hashed *after* the read (``hash_timing="after_read"``) and the model's
-semantic ``checksum()`` is reported next to – never instead of – the byte hashes.
+The universe model goes the same way (R-002B): ``UniverseModel.read`` takes a ``reader``
+and the manifest supplies one, so its seven files are hashed from exactly the bytes parsed,
+once. The model's semantic ``checksum()`` is reported next to – never instead of – the byte
+hashes.
 
 ``run_identity`` combines the git commit (with a dirty flag), the normalised configuration
 and the manifest hash into an ``experiment_fingerprint``. A dirty working tree is reported
@@ -246,18 +247,15 @@ UNIVERSE_FILES = (
 
 
 def tracked_universe_model(root: Path, manifest: InputManifest, version: str) -> UniverseModel:
-    """``UniverseModel.read`` plus the byte hashes of the files it reads (after-read timing)
-    and the model's semantic checksum, kept apart in the manifest notes."""
-    model = UniverseModel.read(root, version)
-    d = Path(root) / "universe" / version
-    for name in UNIVERSE_FILES:
-        p = d / name
-        if p.exists():
-            manifest.record_existing(
-                UNIVERSE_MODEL, p, note=f"semantic_checksum={model.checksum()}"
-            )
-        else:
-            manifest.record_missing(UNIVERSE_MODEL, manifest.relative(p))
+    """``UniverseModel.read`` through the manifest (R-002B): each of the seven files is read
+    once, the bytes are hashed and the model is parsed from those same bytes
+    (``hash_timing=bytes_before_parse``). A missing or corrupt required file raises – a run
+    never ends with a manifest that claims verified inputs it could not read. The semantic
+    ``checksum()`` goes to the notes, apart from the byte hashes."""
+    model = UniverseModel.read(
+        root, version, reader=lambda p: manifest.read_bytes(UNIVERSE_MODEL, p)
+    )
+    manifest.notes.append(f"{UNIVERSE_MODEL} {version}: semantic_checksum={model.checksum()}")
     return model
 
 
