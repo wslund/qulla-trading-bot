@@ -168,7 +168,11 @@ def cmd_fetch(args) -> int:
             "Torrkörning. Inget hämtat. Lägg till --execute (kräver godkännande).", file=sys.stderr
         )
         return 0
+    from tradingbot.config import load_dotenv
     from tradingbot.data.pipeline import get_provider
+
+    # keys: existing environment first, then the given .env (values never printed)
+    load_dotenv(args.env_file)
 
     counts = run_fetch(
         plan,
@@ -249,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--data-dir", type=Path, default=DATA)
     p.add_argument("--out", type=Path, default=None)
     p.add_argument("--execute", action="store_true")
+    p.add_argument("--env-file", default=".env", help="read only with --execute; never printed")
     p.set_defaults(fn=cmd_fetch)
 
     args = ap.parse_args(argv)
