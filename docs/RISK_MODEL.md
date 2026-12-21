@@ -19,6 +19,8 @@ Källa: <https://qullamaggie.com/my-3-timeless-setups-that-have-made-me-tens-of-
 | Trailing stop | 10- eller 20-dagars MA, exit vid första stängning under |
 | Marknadsläge | "fewer or no trades" i svaga marknader |
 
+**Komplettering 2026-12-21 (FAQ):** <https://qullamaggie.com/faq/>, frågan "How much of your account do you risk on your trades?": det beror på aktiens likviditet och övertygelsen om affären, "Most of the time 0.3-0.5%. Rarely more than 1%." Under "How large are your positions relative to account size?": generellt 5–25 %, de flesta runt 10–15 %. Skillnaden mot setup-artikeln: artikelns "0.25-1%" är ett bredare spann för de flesta affärer och "0.5-1.5%" gällde när kontona var små (under några miljoner); FAQ beskriver det *vanliga* läget, med storleken styrd av likviditet och övertygelse – något vår modell inte har (fast `risk_per_trade` per körning). Våra testvärden 0,5 % och 1 % (§3, D-009) ligger inom artikelns spann men i övre delen av eller över FAQ:s vanliga 0,3–0,5 %. Detta är en dokumentationskomplettering; inga parametrar, startvärden eller registrerade experiment (t.ex. F-002 med `--risk 0.005`) ändras.
+
 Källan säger inget om: total öppen risk, antal positioner, korrelation, dagliga förlustgränser, drawdown-stopp, avgifter, valuta, rapportdatum eller handelsstopp. Allt i §2 är därför vårt.
 
 ## 2. Våra kompletterande riskregler `[T]`
@@ -135,5 +137,6 @@ Rapportering per körning: antal affärer, andel avstådda per orsak (`shares = 
 | Verifierat att 10 000 SEK ger tillräckligt många genomförbara affärer efter §2.2 | ekonomisk genomförbarhet; annars krävs mer kapital före livehandel |
 
 ## Versionshistorik
+- 0.2.1 (2026-12-21): §1 kompletterad med FAQ:s uppgifter om risk per affär (oftast 0,3–0,5 %) och positionsstorlek (5–25 %). Inga parametrar ändrade.
 - 0.2 (2026-10-25): efter granskning av v0.1. §2.1 kontroll före order och definierad hantering vid överskridande efter fyllning. §2.4 affärer utan delvinst rapporteras separat. §2.6 `HALTED` konsekvent utan automatisk återstart; `auto_resume` som `[H]`-variant. §2.7 korrigerat: `max_open_risk_pct` begränsar planerad risk, inte verklig gap-förlust. §2.8 två valutascenarier (`fx_mode`), ISK-skatt på kapitalunderlag med kvartalsvärden och insättningar.
 - 0.1 (2026-10-25): första utkast efter projektägarens och ChatGPT:s granskning av förslaget i chatt.

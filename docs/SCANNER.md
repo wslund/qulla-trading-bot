@@ -55,7 +55,7 @@ uv run python scripts/build_features.py --source alpaca --tickers AAPL MSFT NVDA
 | `position` | `consol_pct_below_high ≤ max_pct_below_high` | 0,10 | `[T]` §3, P-002 |
 | `closes_below_sma20` | `≤ max_closes_below_sma20` | 3 | `[T]` §3, P-002 |
 | `above_sma20` | `close[T−1] > SMA20` | på | `[T]` §3 |
-| `adr` | `min_adr ≤ adr20 ≤ max_adr` | **av** | `[H]` – källan säger uttryckligen att ADR inte används för urval; finns för test |
+| `adr` | `min_adr ≤ adr20 ≤ max_adr` | **av** | `[H]` – ingen ADR-tröskel är belagd; S använder ADR som tak för stoppen, och i ett kommentarssvar på S rangordnar han ADR % som en urvalsfaktor (`QULLAMAGGIE_METHOD.md` §B; rättat 2026-12-21, tidigare formulering saknade stöd i källan); finns för test |
 | `price` | `close_prev ≥ min_price` | **av** | `[T]` §1, P-001 – specen anger inget värde |
 | `liquidity` | `dollar_volume_20d ≥ min_dollar_volume` | **av** | `[T]` §1, P-001 – specen anger inget värde |
 
@@ -187,6 +187,16 @@ STEP3_DESIGN §5 som kod. Samma kandidatdagar, nivåer (3a), register (3b), godk
 Begränsningar: minutstaplar visar inte om *vår* order hade fått fyllning (likviditet, kö) – simuleringen är optimistisk för tunna aktier; historiska staplar kan ha reviderats efter publicering (därför append-only + `compare_fetches`); `sparse_session` dagar utvärderas ändå och flaggas.
 
 Tester (26, totalt 228): opening range-värden, ingen fyllning inom range, `LookAheadError`, 09:35-stapeln påverkar inte range; ofullständig range (saknad minut, saknad 09:30, tre staplar); pre-market- och 16:00-stapel utanför sessionen med `SessionReport`; fyllningsgränser (`high == trigger` nej, +0,01 ja), stop från staplar före fyllning (09:35 → OR-low; 10:12 → min t.o.m. 10:11), fyllningsstapelns low → tvetydig; gap-fyllning vid open, gapregel exakt 5 %/en tick över; tvetydig vs entydig stopp (stop-pris vs open-pris), inget läses efter tvetydig stapel; `lapsed` 15:30/12:30 ET; sommar/vinter/DST-måndag identiska beslut; framtida staplar ändrar intradagsstopp men inte fyllning; tom session och 30 saknade minuter; `run_ticker` med minutdata (storlek på trigger, trace, riskavslag håller key ARMED, båda samma-dagsstopparna stänger registret en gång, dagsexit från T+1, split på T skalar, dags- vs ORB-jämförelse); normalisering av hela-UTC-dygn-dumpar, append-only-lager och revisionsdiff, `fetch_minute` fönster/paginering/rate-limit/429.
+
+## 14b. Forskningsmoduler utan regelpåverkan (2026-12-21, D-028 föreslagen)
+
+Additiva, läses inte av `rules.py`, signalkedjan eller portföljmotorn. Samma T−1-konvention och splitregler som `features.py`; varje modul har mutations- och splittester.
+
+- `scanner/leaders.py` – tvärsnittsrankning av 21/63/126-dagarsavkastning (Qullamaggies 1/3/6-månaders scan, `QULLAMAGGIE_METHOD.md` §B). `rank_universe` bär `universe_n_<w>`; `leader_flags` ger NA under `min_universe` (default 200), så en pilotlista aldrig kan se ut som en ledarscan.
+- `scanner/regime.py` – index-/ETF-features (close mot SMA10/20/50, SMA10 mot SMA20, lutningar) och tre namngivna `[H]`-varianter. Ingen är aktiv.
+- `labeling/window.py` – `pit_window`: blint fönster för märkning och ML (bara staplar < T, splitjustering på serien kapad vid T−1, normaliserat mot close[T−1], `blind_view` utan ticker/datum). Skiljer sig medvetet från `plot.py`, som är ett granskningsverktyg och visar staplar efter T, regelutfall och framtidssplitjusterade priser.
+- `labeling/labels.py` – `SetupLabel` (Q-006/Q-014) utan utfallsfält; `training_exclusions` för etiketter som sett framtida staplar eller scannerns utfall.
+- `tests/test_scanner_characterization.py` – låser G-S1 (prior move krymper med konsolideringens ålder) och G-S2 (breakoutnivån ignorerar toppdagens high), `GAP_ANALYSIS.md` §3. Dokumenterar beteende, godkänner det inte.
 
 ## 15. Nästa steg (fas 6)
 
