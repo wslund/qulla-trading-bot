@@ -55,7 +55,7 @@ uv run python scripts/build_features.py --source alpaca --tickers AAPL MSFT NVDA
 | `position` | `consol_pct_below_high ≤ max_pct_below_high` | 0,10 | `[T]` §3, P-002 |
 | `closes_below_sma20` | `≤ max_closes_below_sma20` | 3 | `[T]` §3, P-002 |
 | `above_sma20` | `close[T−1] > SMA20` | på | `[T]` §3 |
-| `adr` | `min_adr ≤ adr20 ≤ max_adr` | **av** | `[H]` – källan säger uttryckligen att ADR inte används för urval; finns för test |
+| `adr` | `min_adr ≤ adr20 ≤ max_adr` | **av** | `[H]` – ingen ADR-tröskel är belagd; S använder ADR som tak för stoppen, och i ett kommentarssvar på S rangordnar han ADR % som en urvalsfaktor (`QULLAMAGGIE_METHOD.md` §B; rättat 2026-12-21, tidigare formulering saknade stöd i källan); finns för test |
 | `price` | `close_prev ≥ min_price` | **av** | `[T]` §1, P-001 – specen anger inget värde |
 | `liquidity` | `dollar_volume_20d ≥ min_dollar_volume` | **av** | `[T]` §1, P-001 – specen anger inget värde |
 

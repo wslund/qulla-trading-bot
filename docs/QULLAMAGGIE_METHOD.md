@@ -24,8 +24,8 @@ Inte genomgånget: inga originalvideor eller streams (en YouTube-sida saknade tr
 ## A. Marknadsmiljö
 
 - **D** Breakouts fungerar i haussartade marknader; där är utfall på 10–20× initial risk vanliga (S). I svaga marknader: färre eller inga affärer (S-k). Han tittar på marknaden men "individual/group stock action trumps all" (S-k).
-- **D** 10- och 20-dagars SMA är hans riktlinje för ledande momentumaktier; Nasdaqs starka perioder beskrivs som att index "surfar" 10/20 SMA (NQ).
-- **O** Någon mekanisk indexregel (t.ex. "handla bara när Nasdaq SMA10 > SMA20") finns **inte** i de lästa förstahandskällorna. En läsare frågade just detta (S, kommentar) utan synligt svar. Bredd (breadth) nämns inte. `[2:a hand]`: TradingView-skript och stream-anteckningar tillskriver honom ett Nasdaq 10>20-filter.
+- **D (ej kontrollerat i källstickprovet 2026-12-21)** 10- och 20-dagars SMA är hans riktlinje för ledande momentumaktier; Nasdaqs starka perioder beskrivs som att index "surfar" 10/20 SMA (NQ). Uppgiften kommer från underagentens läsning av NQ och är inte självständigt verifierad; den säger dessutom inget om en på/av-regel för index.
+- **O** Någon mekanisk indexregel (t.ex. "handla bara när Nasdaq SMA10 > SMA20") finns **inte** i de lästa förstahandskällorna. En läsare frågade just detta (S, kommentar) utan synligt svar. Bredd (breadth) nämns inte. **Läsarkommentar, inte hans uttalande:** i kommentarsfältet på S skriver en *läsare* att "bullish markets" betyder att SPX 10-SMA > 20-SMA och båda stiger (kontrollerat 2026-12-21: kommentaren är inte signerad av Kullamägi och har inget svar från honom). Den är därför inte belagd som hans regel. `[2:a hand]`: TradingView-skript och stream-anteckningar tillskriver honom ett Nasdaq 10>20-filter – inte heller verifierat.
 - **T** Marknadsläget styr *hur mycket* han handlar (antal, storlek), inte en binär på/av-knapp; individuell styrka kan väga tyngre.
 - **A** Regimvarianter beräknas som features (`scanner/regime.py`): close > SMA20 (spec §9 `[H]`), SMA10 > SMA20 (`[H-2nd]`), SMA10 > SMA20 med stigande lutning (`[H]`). Ingen är aktiv; de prövas som förhandsregistrerade varianter.
 
@@ -59,7 +59,7 @@ Tolkning som påverkar koden: "smalnande intervall" och "högre bottnar" är vis
 |---|---|---|
 | Katalysator | oväntad nyhet; rapporter och guidning ger bäst resultat; även politiska/regulatoriska, FDA/bioteknik (svårast), kontrakt, samt sektor-EP utan bolagsspecifik nyhet | D |
 | Gap | minst 10 % | D |
-| Volym | "massiv" volym nära öppningen; helst hela dagens snittvolym inom 15–20 min (EP) eller 15–30 min (S); ofta synligt redan pre-market; volym är det viktigaste | D |
+| Volym | Tre uppgifter, hålls isär: (1) *krav* – stor volym ska finnas, om inte pre-market så under de första 5–10 minuterna efter öppning (S, EP-avsnittet, stycket direkt efter artikelns första rapportexempel, som börjar "An EP needs to be a gap of 10%+"); (2) *ideal* – aktien handlar hela sin genomsnittliga dagsvolym inom de första 15–20 minuterna "eller ännu snabbare" (EP, "What is an EP?"); (3) *iakttagelse* – de bästa har ofta handlat sin dagliga snittvolym inom 15–30 minuter (S, "The steps to this setup"). Volym är det viktigaste (EP) | D |
 | Föregående förlopp | bäst efter 3–6+ månaders sidledes rörelse eller en aktie som inte rusat; undvik en ny EP strax efter en tidigare EP | D |
 | Fundamenta | helst tresiffrig årlig tillväxt i vinst per aktie och försäljning; tvåsiffrig fungerar; stor analytikerslagning och höjd guidning föredras | D |
 | Entry | 1-minuters opening range high, ofta tillägg på 5-minuters highs; annars 5- eller 60-minuters high | D |
@@ -112,4 +112,5 @@ Tolkning som påverkar koden: "smalnande intervall" och "högre bottnar" är vis
 | Storlek | % risk, max % per aktie | storlek efter övertygelse | portföljgränser |
 
 ## Versionshistorik
+- 0.1.1 (2026-12-21): efter eget källstickprov (S, EP, FAQ lästa direkt): §D volym delad i krav 5–10 min (S), ideal 15–20 min (EP), iakttagelse 15–30 min (S); §A SPX 10>20-regeln märkt som läsarkommentar; NQ-uppgiften märkt som ej självständigt kontrollerad. Inga regeländringar.
 - 0.1 (2026-12-21): första version efter läsning av S, S-k, EP, FAQ, NQ och L140. Inga regeländringar.

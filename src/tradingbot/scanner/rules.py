@@ -36,7 +36,8 @@ class Thresholds:
     max_pct_below_high: float = 0.10  # §3 [T], P-002
     max_closes_below_sma20: int = 3  # §3 [T], P-002
     require_above_sma20: bool = True  # §3 [T] surf rule
-    min_adr: float | None = None  # [H]: source says ADR is not a selection criterion
+    min_adr: float | None = None  # [H]: no ADR threshold documented; source S uses ADR as a
+    # stop cap, and in an S comment reply he ranks ADR % as a factor (QULLAMAGGIE_METHOD §B)
     max_adr: float | None = None  # [H]
     min_price: float | None = None  # §1 [T] P-001, no spec default -> off
     min_dollar_volume: float | None = None  # §1 [T] P-001, no spec default -> off
