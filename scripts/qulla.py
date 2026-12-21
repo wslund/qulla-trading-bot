@@ -8,7 +8,7 @@
   uv run python scripts/qulla.py fetch ... --execute         # real fetch: needs approval
 
 Outputs go under data/workflow/ (git-ignored): runs/<asof>/<run_id>/{report.md,
-summary.json, *.parquet, watchlist.json}, watchlist.json, shadow/decisions.jsonl,
+summary.json, *.parquet, watchlist.json}, watchlist.json, shadow/{live_shadow,not_live}.jsonl,
 register/<stamp>/, fetch/progress.jsonl.
 """
 
@@ -126,19 +126,43 @@ def cmd_fetch(args) -> int:
     from tradingbot.workflow.fetch import plan_fetch, run_fetch
     from tradingbot.workflow.register import latest_register, load_register
 
-    d = latest_register(args.out or OUT) if args.register == "latest" else Path(args.register)
-    if d is None:
-        print("Inget register hittat; kör 'register' först.", file=sys.stderr)
-        return 2
-    reg, _ = load_register(d)
-    symbols = [*args.index, *reg.loc[reg["include"], "symbol"]]
-    progress = (args.out or OUT) / "fetch" / "progress.jsonl"
+    if args.symbols_file:
+        lines = Path(args.symbols_file).read_text().splitlines()
+        stocks = [x.split("#")[0].strip() for x in lines if x.split("#")[0].strip()]
+        selection = f"file:{args.symbols_file}"
+    else:
+        d = latest_register(args.out or OUT) if args.register == "latest" else Path(args.register)
+        if d is None:
+            print("Inget register hittat; kör 'register' först.", file=sys.stderr)
+            return 2
+        reg, _ = load_register(d)
+        stocks = list(reg.loc[reg["include"], "symbol"])
+        selection = f"register:{d}"
+        if args.sample is not None:
+            stocks = sample_symbols(stocks, args.sample, args.seed)
+            selection += f" sample={args.sample} seed={args.seed}"
+    symbols = [*args.index, *stocks]
+    out = args.out or OUT
+    progress = out / "fetch" / "progress.jsonl"
     plan = plan_fetch(symbols, args.source, args.start, args.end, progress, args.max_symbols)
-    print(json.dumps(plan.summary(), indent=2))
+    summary = {**plan.summary(), "selection": selection, "max_calls": args.max_calls}
+    print(json.dumps(summary, indent=2))
+    (out / "fetch").mkdir(parents=True, exist_ok=True)
+    (out / "fetch" / "last_plan.json").write_text(
+        json.dumps({**summary, "todo": plan.todo}, indent=2)
+    )
     est = len(plan.todo) * args.min_interval / 60
     print(
-        f"Uppskattad tid: >= {est:.1f} min vid {args.min_interval}s mellan anrop.", file=sys.stderr
+        f"Anrop: {len(plan.todo)} symboler (1 anrop/symbol vid <=10 000 staplar, högst "
+        f"{args.max_calls}). Tid >= {est:.1f} min vid {args.min_interval}s mellan anrop.",
+        file=sys.stderr,
     )
+    if args.execute and len(plan.todo) > args.max_calls:
+        print(
+            f"Avbrutet: {len(plan.todo)} symboler överstiger --max-calls {args.max_calls}.",
+            file=sys.stderr,
+        )
+        return 3
     if not args.execute:
         print(
             "Torrkörning. Inget hämtat. Lägg till --execute (kräver godkännande).", file=sys.stderr
@@ -155,6 +179,14 @@ def cmd_fetch(args) -> int:
     )
     print(json.dumps(counts))
     return 0
+
+
+def sample_symbols(symbols: list[str], n: int, seed: int) -> list[str]:
+    """Deterministic sample: order by SHA-256 of '<seed>:<symbol>', take n, sort."""
+    import hashlib
+
+    key = lambda x: hashlib.sha256(f"{seed}:{x}".encode()).hexdigest()  # noqa: E731
+    return sorted(sorted(set(symbols), key=key)[:n])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--end", type=_date, required=True)
     p.add_argument("--index", nargs="*", default=["SPY", "QQQ", "IWM"])
     p.add_argument("--max-symbols", type=int, default=None)
+    p.add_argument("--symbols-file", default=None, help="one symbol per line; replaces register")
+    p.add_argument("--sample", type=int, default=None, help="deterministic sample of register")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--max-calls", type=int, default=60, help="hard cap for --execute")
     p.add_argument("--min-interval", type=float, default=0.35)
     p.add_argument("--data-dir", type=Path, default=DATA)
     p.add_argument("--out", type=Path, default=None)

@@ -13,7 +13,7 @@ uv run python scripts/qulla.py fetch --start 2025-06-01 --end 2026-12-18      # 
 uv run python scripts/qulla.py daily --source alpaca --asof 2026-12-18 --register latest --index SPY --split-policy infer_clean
 ```
 
-`fetch --execute` gör riktiga anrop och kräver ägarens godkännande (Q-013). Utdata hamnar under `data/workflow/` (ignoreras av git).
+`fetch --execute` gör riktiga anrop och kräver ägarens godkännande (Q-013). Hårt tak: `--max-calls` (60 som standard). Urvalet görs med `--symbols-file` eller `--sample N --seed S` (deterministiskt). Planen sparas i `fetch/last_plan.json`. Utdata hamnar under `data/workflow/` (ignoreras av git).
 
 ## Flöde (körs efter stängning dag D, planerar D+1)
 
@@ -32,7 +32,17 @@ uv run python scripts/qulla.py daily --source alpaca --asof 2026-12-18 --registe
 5. **Poäng och planer** (`plans.py`): regelpoäng 0–100 [A] som bara används för sortering. Entry = nivå × (1 + slippage); stop = max(referens-stop, entry × (1 − ADR)); storleken räknas med `risk/sizing.position_size`. Portföljkontrollen utgår från en tom bok och följer gränserna i RISK_MODEL §3.
 6. **Bevakningslista** (`watchlist.py`): setups, nära breakouts (en regel kvar) och ledare. Den uppdateras bara framåt i tid och utgår efter 10 sessioner utan ny kvalificering.
 7. **Lagring** (`daily.py`): `runs/<D>/<run_id>/` innehåller report.md, summary.json (konfiguration, git-commit, fingeravtryck av indata, funktionsstatus), parquet-tabeller och en kopia av bevakningslistan. Ingen körkatalog skrivs över.
-8. **Skugglogg** `shadow/decisions.jsonl`: läget är `live_shadow` bara om posten skrevs före 09:30 New York-tid på D+1. Annars är läget `replay`, vilket aldrig räknas som evidens.
+8. **Läge och skugglogg**: läget bestäms av den verkliga klockan och kan aldrig sättas av anroparen.
+
+   | Läge | När |
+   |---|---|
+   | `live_shadow` | Efter stängning D (16:00 New York) och före öppning D+1 (09:30 New York), på riktig data och utan injicerad klocka. |
+   | `replay` | Efter öppning D+1. Aldrig evidens. |
+   | `provisional_before_close` | Före stängning dag D. |
+   | `test_not_live` | Syntetisk data eller injicerad klocka. |
+
+   Bara `live_shadow` skrivs till `shadow/live_shadow.jsonl`; allt annat går till `shadow/not_live.jsonl`. Båda filerna är hashkedjade (`prev_sha256`), så att ändrade eller infogade rader kan upptäckas (`daily.verify_chain`). Den som styr maskinens klocka kan fortfarande bakdatera. Extern tidsstämpling, till exempel att logghashen pushas före öppning, är ett senare steg.
+9. **Exekveringsstatus**: ingen plan i v0.1 är exekveringsklar (`execution_ready = false`). Planer för PARTIELLA setups har `plan_grade = review_only_partial`. Setups som är ENDAST SIGNAL har `reference_only`, utan antal aktier. Rapporten visar detta överst och vid varje setup.
 
 ## Universum: tre slag som aldrig blandas
 

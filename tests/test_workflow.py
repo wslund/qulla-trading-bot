@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -17,7 +18,15 @@ from tradingbot.data.snapshots import SnapshotStore, snapshot_alpaca_assets, sna
 from tradingbot.data.store import ParquetStore
 from tradingbot.scanner.features import compute_features
 from tradingbot.workflow import watchlist as wl
-from tradingbot.workflow.daily import WorkflowConfig, analyse, next_session, run_daily
+from tradingbot.workflow.daily import (
+    WorkflowConfig,
+    analyse,
+    append_chained,
+    classify_mode,
+    next_session,
+    run_daily,
+    verify_chain,
+)
 from tradingbot.workflow.fetch import plan_fetch, read_progress, run_fetch
 from tradingbot.workflow.marketdata import GRADE_CURRENT_LISTING, FrameMarketData
 from tradingbot.workflow.plans import PlanParams, plan_for, portfolio_check
@@ -46,7 +55,7 @@ from .test_snapshots import ASSETS, NASDAQ, FakeHttp, nasdaq_http
 
 ASOF = date(2026, 12, 18)
 NEXT = date(2026, 12, 21)
-CREATED = datetime(2026, 12, 21, 1, 0, tzinfo=UTC)  # before the 21st's open -> live_shadow
+CREATED = datetime(2026, 12, 21, 1, 0, tzinfo=UTC)  # injected clock -> never live_shadow
 
 
 @pytest.fixture(scope="module")
@@ -275,7 +284,7 @@ def test_end_to_end_report_and_reproducibility(tmp_path: Path, market):
     r1 = run_daily(market, ASOF, cfg(), tmp_path / "a", created_at=CREATED)
     r2 = run_daily(market, ASOF, cfg(), tmp_path / "b", created_at=CREATED)
     s = r1.summary
-    assert s["decision_session"] == NEXT.isoformat() and s["mode"] == "live_shadow"
+    assert s["decision_session"] == NEXT.isoformat() and s["mode"] == "test_not_live"
     assert s["universe_grade"] == "synthetic" and s["small_universe"]  # 60 < 200
     for h in (
         "Marknadsläge",
@@ -326,11 +335,22 @@ def test_end_to_end_report_and_reproducibility(tmp_path: Path, market):
         ]
         == "signal_only"
     )
-    shadow = [
-        json.loads(x)
-        for x in (tmp_path / "a" / "shadow" / "decisions.jsonl").read_text().splitlines()
-    ]
-    assert shadow and {x["mode"] for x in shadow} == {"live_shadow"}
+    log = tmp_path / "a" / "shadow" / "not_live.jsonl"
+    shadow = [json.loads(x) for x in log.read_text().splitlines()]
+    assert shadow and {x["mode"] for x in shadow} == {"test_not_live"}
+    assert not (tmp_path / "a" / "shadow" / "live_shadow.jsonl").exists()
+    assert verify_chain(log)
+    # nothing is execution-ready; partial setups are review-only, signal-only are references
+    assert not plans["execution_ready"].any()
+    grades = dict(zip(plans["setup"], plans["plan_grade"], strict=False))
+    assert grades["breakout"] == "review_only_partial"
+    assert grades[EP] == "review_only_partial"
+    assert grades[PARABOLIC_SHORT] == grades[PARABOLIC_LONG] == "reference_only"
+    assert set(plans.loc[plans["plan_grade"] == "reference_only", "status"]) == {"reference_only"}
+    assert "Ingen plan i denna rapport är exekveringsklar" in r1.report
+    assert "PARTIELL, ej exekveringsklar" in r1.report
+    assert "ENDAST SIGNAL, ej exekveringsklar" in r1.report
+    assert "TEST – syntetisk data" in r1.report
     # the same day again into the same output: the watchlist refuses, nothing is overwritten
     with pytest.raises(wl.WatchlistError):
         run_daily(market, ASOF, cfg(), tmp_path / "a", created_at=CREATED)
@@ -346,10 +366,37 @@ def test_future_bars_do_not_change_a_past_decision(market):
     assert a["context"] == b["context"]
 
 
-def test_replay_mode_and_regime_gate(tmp_path: Path, market):
-    late = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)  # 10:00 New York, after the open
+def test_mode_cannot_be_live_by_injection_synthetic_data_or_replay():
+    ny = ZoneInfo("America/New_York")
+    real = "local_store_unverified"
+
+    def mode(y, m, d, hh, mm, grade=real, injected=False):
+        wall = datetime(y, m, d, hh, mm, tzinfo=ny)
+        return classify_mode(wall, ASOF, NEXT, grade, injected)
+
+    assert mode(2026, 12, 18, 15, 59) == "provisional_before_close"
+    assert mode(2026, 12, 18, 16, 0) == "live_shadow"
+    assert mode(2026, 12, 21, 9, 29) == "live_shadow"
+    assert mode(2026, 12, 21, 9, 30) == "replay"
+    assert mode(2027, 3, 1, 8, 0) == "replay"  # a past day re-run later is always replay
+    assert mode(2026, 12, 20, 12, 0, grade="synthetic") == "test_not_live"
+    assert mode(2026, 12, 20, 12, 0, injected=True) == "test_not_live"
+
+
+def test_shadow_log_chain_detects_edits(tmp_path: Path):
+    log = tmp_path / "x.jsonl"
+    append_chained(log, [{"a": 1}, {"a": 2}])
+    append_chained(log, [{"a": 3}])
+    assert verify_chain(log)
+    lines = log.read_text().splitlines()
+    log.write_text("\n".join([lines[0], lines[1].replace('"a": 2', '"a": 9'), lines[2]]) + "\n")
+    assert not verify_chain(log)
+
+
+def test_regime_gate_reported(tmp_path: Path, market):
+    late = datetime(2026, 12, 21, 15, 0, tzinfo=UTC)
     r = run_daily(market, ASOF, cfg(regime_gate="close_above_sma20"), tmp_path, created_at=late)
-    assert r.summary["mode"] == "replay"
+    assert r.summary["mode"] == "test_not_live"
     assert r.summary["market_context"]["variants"]["close_above_sma20"] is True
     assert "blocked_by_regime" not in set(r.tables["plans"]["status"])
 
@@ -385,3 +432,31 @@ def test_store_adapter_reports_missing_symbols_as_no_data(tmp_path: Path, market
     a = analyse(m, ASOF, WorkflowConfig(equity_usd=10_000))
     st = a["statuses"].set_index("symbol")["reason"]
     assert st["GONE"] == "no_data" and st["S000"] == "" and len(a["errors"]) == 0
+
+
+def _cli():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "qulla_cli", Path(__file__).parents[1] / "scripts" / "qulla.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_cli_fetch_dry_run_sample_and_call_cap(tmp_path: Path):
+    mod = _cli()
+    syms = [f"T{i:03d}" for i in range(200)]
+    a = mod.sample_symbols(syms, 50, 1)
+    assert a == mod.sample_symbols(list(reversed(syms)), 50, 1) and len(a) == 50
+    assert a != mod.sample_symbols(syms, 50, 2)
+    f = tmp_path / "syms.txt"
+    f.write_text("\n".join(syms[:70]) + "\n# comment\n")
+    base = ["fetch", "--start", "2025-06-01", "--end", "2026-12-18", "--out", str(tmp_path)]
+    assert mod.main([*base, "--symbols-file", str(f)]) == 0  # dry run, no provider built
+    plan = json.loads((tmp_path / "fetch" / "last_plan.json").read_text())
+    assert plan["to_fetch"] == 73 and plan["todo"][:3] == ["SPY", "QQQ", "IWM"]
+    # --execute over the cap is refused before any provider or network is touched
+    assert mod.main([*base, "--symbols-file", str(f), "--execute"]) == 3
+    assert not (tmp_path / "fetch" / "progress.jsonl").exists()

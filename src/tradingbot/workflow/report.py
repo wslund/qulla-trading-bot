@@ -14,8 +14,25 @@ GRADE_TEXT = {
     "överlevnadsbias vid historiska datum.",
 }
 
+MODE_TEXT = {
+    "live_shadow": "LIVE_SHADOW – förhandsregistrerat beslut (skrivet efter stängning D, före "
+    "öppning D+1, verklig klocka).",
+    "replay": "REPLAY – historisk omkörning efter beslutsdagens öppning. Inget förhandsbeslut, "
+    "aldrig evidens.",
+    "provisional_before_close": "PROVISORISK – körd före stängning dag D; dagens stapel kan "
+    "vara ofullständig. Inget förhandsbeslut.",
+    "test_not_live": "TEST – syntetisk data eller injicerad klocka. Inget förhandsbeslut.",
+}
+
+CAP_TEXT = {
+    "implemented": "implementerad",
+    "partial": "PARTIELL",
+    "signal_only": "ENDAST SIGNAL",
+    "missing": "SAKNAS",
+}
+
 STATUS_TEXT = {
-    "sized": "storlek beräknad",
+    "sized": "storlek beräknad (granskas)",
     "reference_only": "endast referens",
     "stop_invalid": "ogiltig stop",
     "zero_shares": "0 aktier",
@@ -49,6 +66,12 @@ def render_report(a: dict, s: dict, watch: dict, top_leaders: int = 15) -> str:
         "> Inga order läggs. Planer är preliminära och kräver manuell granskning. "
         "Resultat här är aldrig verifierad avkastning.\n"
     )
+    w(
+        "> **Ingen plan i denna rapport är exekveringsklar** (`execution_ready = false`). "
+        "Setups märkta PARTIELL saknar dokumenterade delar (t.ex. ORH-entry); "
+        "ENDAST SIGNAL ger bara referensnivåer.\n"
+    )
+    w(f"> Läge: {MODE_TEXT.get(s['mode'], s['mode'])}\n")
     g = s["git"]
     w(
         f"Körning `{s['run_id']}` · källa `{s['source']}` · läge **{s['mode']}** · "
@@ -114,7 +137,13 @@ def render_report(a: dict, s: dict, watch: dict, top_leaders: int = 15) -> str:
             ["setup", "score", "ticker"], ascending=[True, False, True], na_position="last"
         )
         for setup, grp in pl.groupby("setup", sort=False):
-            w(f"### {setup} ({len(grp)})\n")
+            cap = s["capabilities"].get(f"setup_{setup}", {})
+            w(
+                f"### {setup} ({len(grp)}) – {CAP_TEXT.get(cap.get('status'), '?')}, "
+                "ej exekveringsklar\n"
+            )
+            if cap.get("note"):
+                w(f"_{cap['note']}_\n")
             rows = []
             for _, r in grp.iterrows():
                 rows.append(
@@ -242,7 +271,10 @@ def render_report(a: dict, s: dict, watch: dict, top_leaders: int = 15) -> str:
     w("## 7. Funktionsstatus\n")
     w(
         _table(
-            [[k, v["status"], v["note"]] for k, v in s["capabilities"].items()],
+            [
+                [k, CAP_TEXT.get(v["status"], v["status"]), v["note"]]
+                for k, v in s["capabilities"].items()
+            ],
             ["Funktion", "Status", "Kommentar"],
         )
     )

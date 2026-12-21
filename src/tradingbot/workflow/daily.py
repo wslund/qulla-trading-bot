@@ -4,9 +4,20 @@
 for ``created_at`` and the run id. Its output directory is never overwritten. Nothing
 places orders or contacts a broker; plans are preliminary and for manual review.
 
-Shadow log: every executable plan is appended to ``<out>/shadow/decisions.jsonl``.
-``mode = live_shadow`` only when the record was written before the open (09:30 New York)
-of the decision session; otherwise ``replay``, which is never evidence of anything.
+Run mode (``classify_mode``) is decided from the real wall clock, never from an argument:
+- ``live_shadow``  real clock between the close of D (16:00 New York) and the open of D+1
+                   (09:30 New York), real (non-synthetic) data, clock not injected;
+- ``replay``       real clock after the open of D+1: a historical re-run, never evidence;
+- ``provisional_before_close``  run before D closed (bars of D may be incomplete);
+- ``test_not_live`` synthetic data or an injected clock (tests, demos).
+Only ``live_shadow`` records go to ``shadow/live_shadow.jsonl``; everything else goes to
+``shadow/not_live.jsonl``. Each file is hash-chained (``prev_sha256`` = SHA-256 of the
+previous line), so later edits or inserted lines are detectable. A local clock can still
+be set back by whoever controls the machine; external proof (e.g. pushing the log hash
+before the open) is a later step.
+
+No plan is execution-ready in v0.1 (``execution_ready`` is always False): every setup is
+``partial`` or ``signal_only`` and there is no order path.
 """
 
 from __future__ import annotations
@@ -26,7 +37,7 @@ from tradingbot.data.quality import trading_sessions
 from tradingbot.scanner.rules import RULE_NAMES
 from tradingbot.workflow import watchlist as wl
 from tradingbot.workflow.context import LeaderParams, market_context, rank_leaders
-from tradingbot.workflow.marketdata import MarketData
+from tradingbot.workflow.marketdata import GRADE_SYNTHETIC, MarketData
 from tradingbot.workflow.plans import (
     PlanParams,
     RuleQualityScorer,
@@ -152,7 +163,7 @@ def analyse(
     """All computations for one day, no I/O except reading market data."""
     scorer = scorer or RuleQualityScorer()
     nxt = next_session(asof)
-    statuses, frames, errors = [], {}, []
+    statuses, frames, errors, data_flags = [], {}, [], {}
     index_df = None
     for sym in market.symbols():
         try:
@@ -172,6 +183,7 @@ def analyse(
         statuses.append({**asdict(st), "role": "stock"})
         if df is not None:
             frames[sym] = df
+            data_flags[sym] = [f"data:{f}" for f in st.flags]
 
     ctx = market_context(index_df, frames, nxt)
     if cfg.index_symbol and index_df is None:
@@ -215,10 +227,14 @@ def analyse(
     for s in setups:
         score, comp = scorer.score(s, rs.get(s.ticker))
         p = plan_for(s, plan_p)
+        setup_status = SETUP_STATUS[s.setup][0]
         p.update(
+            setup_status=setup_status,
+            execution_ready=False,  # v0.1: no setup is complete and there is no order path
+            plan_grade="reference_only" if not s.executable else f"review_only_{setup_status}",
             score=score,
             scorer=scorer.name,
-            flags=",".join(s.flags),
+            flags=",".join([*s.flags, *data_flags.get(s.ticker, [])]),
             score_components=json.dumps(_jsonable(comp), sort_keys=True),
         )
         if p["status"] == "sized" and cfg.regime_gate and gate is not True:
@@ -254,9 +270,51 @@ def analyse(
     }
 
 
-def _mode(created_at: datetime, nxt: date) -> str:
-    open_ny = datetime(nxt.year, nxt.month, nxt.day, 9, 30, tzinfo=ZoneInfo("America/New_York"))
-    return "live_shadow" if created_at < open_ny else "replay"
+LIVE_SHADOW = "live_shadow"
+REPLAY = "replay"
+PROVISIONAL = "provisional_before_close"
+TEST_NOT_LIVE = "test_not_live"
+NY = ZoneInfo("America/New_York")
+
+
+def classify_mode(
+    wall: datetime, asof: date, nxt: date, universe_grade: str, clock_injected: bool
+) -> str:
+    if clock_injected or universe_grade == GRADE_SYNTHETIC:
+        return TEST_NOT_LIVE
+    close_d = datetime(asof.year, asof.month, asof.day, 16, 0, tzinfo=NY)
+    open_next = datetime(nxt.year, nxt.month, nxt.day, 9, 30, tzinfo=NY)
+    if wall < close_d:
+        return PROVISIONAL
+    if wall < open_next:
+        return LIVE_SHADOW
+    return REPLAY
+
+
+def _last_line_sha(path: Path) -> str | None:
+    if not path.exists() or path.stat().st_size == 0:
+        return None
+    last = path.read_bytes().rstrip(b"\n").rsplit(b"\n", 1)[-1]
+    return hashlib.sha256(last).hexdigest()
+
+
+def append_chained(path: Path, records: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prev = _last_line_sha(path)
+    with path.open("a") as fh:
+        for r in records:
+            line = json.dumps(_jsonable({**r, "prev_sha256": prev}), sort_keys=True)
+            fh.write(line + "\n")
+            prev = hashlib.sha256(line.encode()).hexdigest()
+
+
+def verify_chain(path: Path) -> bool:
+    prev = None
+    for line in path.read_bytes().splitlines():
+        if json.loads(line).get("prev_sha256") != prev:
+            return False
+        prev = hashlib.sha256(line).hexdigest()
+    return True
 
 
 def run_daily(
@@ -268,6 +326,9 @@ def run_daily(
     scorer: Scorer | None = None,
     created_at: datetime | None = None,
 ) -> DailyResult:
+    """``created_at`` may be injected for reproducible tests; the run is then marked
+    ``test_not_live`` whatever the date."""
+    clock_injected = created_at is not None
     created_at = created_at or datetime.now(UTC)
     a = analyse(market, asof, cfg, scorer)
     config = _jsonable(cfg)
@@ -284,7 +345,7 @@ def run_daily(
     run_id = f"{created_at:%Y%m%dT%H%M%SZ}_{fp[:10]}"
     run_dir = out_dir / "runs" / asof.isoformat() / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
-    mode = _mode(created_at, a["next_session"])
+    mode = classify_mode(created_at, asof, a["next_session"], market.universe_grade, clock_injected)
 
     st = a["statuses"]
     summary = {
@@ -294,6 +355,7 @@ def run_daily(
         "asof": asof.isoformat(),
         "decision_session": a["next_session"].isoformat(),
         "mode": mode,
+        "clock_injected": clock_injected,
         "source": market.source,
         "universe_grade": market.universe_grade,
         "input_fingerprint": fp,
@@ -336,19 +398,20 @@ def run_daily(
     (run_dir / "watchlist.json").write_text(json.dumps(new_state, indent=2, sort_keys=True))
     wl.save(new_state, watch_path)
 
-    shadow = out_dir / "shadow" / "decisions.jsonl"
-    shadow.parent.mkdir(parents=True, exist_ok=True)
-    with shadow.open("a") as fh:
-        for p in a["plans"].to_dict("records") if len(a["plans"]) else []:
-            if p.get("status") in ("sized", "blocked_by_regime"):
-                rec = {
-                    "run_id": run_id,
-                    "created_at": created_at.isoformat(),
-                    "mode": mode,
-                    "asof": asof.isoformat(),
-                    "decision_session": a["next_session"].isoformat(),
-                    "universe_grade": market.universe_grade,
-                    **p,
-                }
-                fh.write(json.dumps(_jsonable(rec), sort_keys=True) + "\n")
+    recs = [
+        {
+            "run_id": run_id,
+            "created_at": created_at.isoformat(),
+            "mode": mode,
+            "asof": asof.isoformat(),
+            "decision_session": a["next_session"].isoformat(),
+            "universe_grade": market.universe_grade,
+            "input_fingerprint": fp,
+            "git_commit": summary["git"]["commit"],
+            **p,
+        }
+        for p in (a["plans"].to_dict("records") if len(a["plans"]) else [])
+    ]
+    name = "live_shadow.jsonl" if mode == LIVE_SHADOW else "not_live.jsonl"
+    append_chained(out_dir / "shadow" / name, recs)
     return DailyResult(run_dir, summary, report, tables)
